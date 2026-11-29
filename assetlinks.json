@@ -1,0 +1,12 @@
+[
+  {
+    "relation": ["delegate_permission/common.handle_all_urls"],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "io.github.xiaozyu.tiancai",
+      "sha256_cert_fingerprints": [
+        "把 PWABuilder 或 Bubblewrap 給你的 SHA-256 指紋貼在這裡（格式像 AB:CD:EF:...）"
+      ]
+    }
+  }
+]

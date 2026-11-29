@@ -385,8 +385,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}
   <div class="op"><span>筆壓曲線</span><input type="range" id="sCurve" min="30" max="300"><span id="sCurveV"></span></div>
   <p class="hint">&lt;1 輕壓就有效果（軟）；&gt;1 要用力才有效果（硬）。</p>
   <div class="op"><span>最低筆壓</span><input type="range" id="sMinP" min="0" max="50"><span id="sMinPV"></span></div>
-  <label class="ck"><input type="checkbox" id="sGpu"> GPU 筆刷引擎（WebGL2）<span class="hint" id="sGpuSt" style="margin:0 0 0 6px"></span></label>
-  <p class="hint">開啟後筆刷改由顯示卡繪製，大筆刷與混色筆更流暢。若遇到顯示異常可以關閉。</p>
+  <p class="hint">v2 引擎：圖層存在記憶體裡運算，只重畫有變動的 256×256 區塊（跟 SAI 同樣的做法）。</p>
   <div class="acts"><button value="close" class="on">完成</button></div>
 </form></dialog>
 
@@ -444,23 +443,24 @@ const SMAX = 1000;
 const BLENDS = [['source-over','正常'],['multiply','色彩增值'],['screen','濾色'],['overlay','覆蓋'],['darken','變暗'],['lighten','變亮'],
   ['color-dodge','加亮顏色'],['color-burn','加深顏色'],['hard-light','實光'],['soft-light','柔光'],['difference','差異化'],['exclusion','排除'],
   ['hue','色相'],['saturation','飽和度'],['color','顏色'],['luminosity','明度'],['lighter','發光（加亮）']];
-const SET = { finger:'auto', curve:1, minP:0, stab:3, sym:'none', gpu:true };
+const SET = { finger:'auto', curve:1, minP:0, stab:3, sym:'none' };
 let tool = 'pen';
 const tcfg = () => TD[tool];
 const kindOf = t => TD[t].kind;
 const hasSize = t => TD[t].size !== undefined;
 const isStrokeKind = k => k==='paint'||k==='mix'||k==='smudge'||k==='blur'||k==='sel';
 
-// ============ 文件狀態 ============
+// ============ 文件狀態（v2：圖層是記憶體陣列，畫面以 256×256 磁磚為單位更新）============
 let docW=2048, docH=1536, layers=[], active=0, layerCounter=0, lid=0;
-let strokeCv, scratchCv, tmpCv, selCv, selOv, grpCv=null, clipCv=null, mergedCv=null;
+const TS=128; let tilesX=1, tilesY=1; const dirtyTiles=new Set();
+let compBuf=null, compImg=null, compCv=null, strokeBuf=null, selMask=null, selOv=null, ovBuf=null, ovImg=null, filterBuf=null;
 let hasSel=false, selBox=null;
-const undoStack=[], redoStack=[]; let histBytes=0; const HIST_MAX=((navigator.deviceMemory||4)>=8?600:(navigator.deviceMemory||4)>=4?300:160)*1e6;
+const undoStack=[], redoStack=[]; let histBytes=0; const HIST_MAX=((navigator.deviceMemory||4)>=8?700:(navigator.deviceMemory||4)>=4?350:180)*1e6;
 
 // ============ 檢視（平移／縮放／旋轉／翻轉）============
 const view = { cx:0, cy:0, zoom:1, rot:0, flip:false };
 let M = new DOMMatrix(), Mi = new DOMMatrix();
-const stage=$('#stage'), cv=$('#view'), vctx=cv.getContext('2d',{ desynchronized:true, alpha:false })||cv.getContext('2d');
+const stage=$('#stage'), cv=$('#view'), vctx=cv.getContext('2d',{ alpha:false });
 let dpr=1, sw=0, sh=0;
 function updM(){ M=new DOMMatrix().translateSelf(view.cx,view.cy).rotateSelf(view.rot).scaleSelf(view.zoom*(view.flip?-1:1),view.zoom).translateSelf(-docW/2,-docH/2); Mi=M.inverse(); }
 const toDoc = (x,y) => { const p=Mi.transformPoint({x,y}); return { x:p.x, y:p.y }; };
@@ -552,119 +552,232 @@ function renderSwatches(){
     box.appendChild(b); });
 }
 
-// ============ 筆尖 / 紙質 ============
-const TIPSZ=128, masks={};
+// ============ 筆尖 / 紙質（解析式筆尖：依距離直接算遮罩，任何尺寸都精準）============
 function seeded(seed){ let s=seed*9973+12345; return ()=>(s=(s*16807)%2147483647)/2147483647; }
-function getMask(type,i=0){
-  const k=type+i; if(masks[k]) return masks[k];
-  const c=mkCanvas(TIPSZ,TIPSZ), x=ctxOf(c), R=TIPSZ/2;
-  if(type==='hard'){ x.fillStyle='#000'; x.beginPath(); x.arc(R,R,R-1.5,0,7); x.fill(); }
-  else if(type==='soft'){ const g=x.createRadialGradient(R,R,0,R,R,R); g.addColorStop(0,'rgba(0,0,0,1)'); g.addColorStop(.3,'rgba(0,0,0,.8)'); g.addColorStop(.65,'rgba(0,0,0,.3)'); g.addColorStop(1,'rgba(0,0,0,0)'); x.fillStyle=g; x.fillRect(0,0,TIPSZ,TIPSZ); }
-  else { const id=x.createImageData(TIPSZ,TIPSZ), rnd=seeded(i+1);
-    for(let j=0;j<TIPSZ;j++)for(let q=0;q<TIPSZ;q++){ const d=Math.hypot(q-R+.5,j-R+.5)/R; if(d>1) continue; const n=rnd();
-      id.data[(j*TIPSZ+q)*4+3] = n>.35 ? Math.round(255*(1-d*d)*(.4+.6*rnd())) : 0; }
-    x.putImageData(id,0,0); }
-  return masks[k]=c;
-}
-const tipCache=new Map();
-function getTip(type){ const k=type+fgHex+(type==='grain'?(Math.random()*4|0):0); let t=tipCache.get(k); if(t) return t;
-  t=mkCanvas(TIPSZ,TIPSZ); const x=ctxOf(t); x.drawImage(getMask(type, type==='grain'?+k.slice(-1):0),0,0); x.globalCompositeOperation='source-in'; x.fillStyle=fgHex; x.fillRect(0,0,TIPSZ,TIPSZ);
-  tipCache.set(k,t); return t; }
-const tintCv=mkCanvas(TIPSZ,TIPSZ), tintX=ctxOf(tintCv);
-function tintTip(type,r,g,b){ tintX.globalCompositeOperation='copy'; tintX.drawImage(getMask(type, type==='grain'?(Math.random()*4|0):0),0,0);
-  tintX.globalCompositeOperation='source-in'; tintX.fillStyle=`rgb(${r|0},${g|0},${b|0})`; tintX.fillRect(0,0,TIPSZ,TIPSZ); return tintCv; }
-const texCanvases={}, texPats={};
-function getTex(kind){
-  if(texCanvases[kind]) return texCanvases[kind];
+const tipCache=new Map();   // 保留給舊呼叫用（v2 不需要筆尖貼圖）
+const TIP_ID={ hard:0, soft:1, grain:2 };
+const TEXN=512, texDatas={};
+function getTexData(kind){
+  if(texDatas[kind]) return texDatas[kind];
   // 無縫紋理：雜訊格點座標取餘數，頭尾相接
-  const S=512, c=mkCanvas(S,S), x=ctxOf(c), id=x.createImageData(S,S), rnd=seeded(kind.length*7+3);
+  const S=TEXN, out=new Uint8Array(S*S), rnd=seeded(kind.length*7+3);
   const mkGrid=G=>{ const g=new Float32Array(G*G); for(let i=0;i<g.length;i++) g[i]=rnd(); return g; };
   const sm=t=>t*t*(3-2*t);
   const vn=(u,v,G,g)=>{ const gx=u/S*G, gy=v/S*G, x0=Math.floor(gx), y0=Math.floor(gy), fx=sm(gx-x0), fy=sm(gy-y0);
     const xa=x0%G, xb=(x0+1)%G, ya=y0%G, yb=(y0+1)%G;
     return lerp(lerp(g[ya*G+xa],g[ya*G+xb],fx), lerp(g[yb*G+xa],g[yb*G+xb],fx), fy); };
-  const g8=mkGrid(8), g16=mkGrid(16), g32=mkGrid(32), g64=mkGrid(64);
-  const w=2*Math.PI*64/S;   // 512 內剛好 64 個週期
-  for(let j=0;j<S;j++)for(let i=0;i<S;i++){ let a;
+  const g8=mkGrid(8), g16=mkGrid(16), g32=mkGrid(32), g64=mkGrid(64), w=2*Math.PI*64/S;
+  for(let j=0;j<S;j++) for(let i=0;i<S;i++){ let a;
     if(kind==='paper'){ const fib=vn(i,j,64,g64); a=rnd()<.5+fib*.2 ? rnd()*rnd()*255 : 0; }
     else if(kind==='canvas'){ a=(.5+.5*Math.sin(i*w))*(.5+.5*Math.sin(j*w))*150 + vn(i,j,32,g32)*50 + rnd()*30; }
     else { const n=vn(i,j,8,g8)*.5+vn(i,j,16,g16)*.3+vn(i,j,32,g32)*.2; a=Math.max(0,n-.36)*420+rnd()*28; }
-    id.data[(j*S+i)*4+3]=clamp(a,0,255); }
-  x.putImageData(id,0,0); return texCanvases[kind]=c;
+    out[j*S+i]=clamp(a,0,255); }
+  return texDatas[kind]=out;
 }
-function texPattern(kind){ return texPats[kind] || (texPats[kind]=ctxOf(tmpCv).createPattern(getTex(kind),'repeat')); }
+// 整數雜湊（鉛筆顆粒用）
+function hash(x,y,s){ let h=(Math.imul(x,374761393)+Math.imul(y,668265263)+Math.imul(s,1442695041))|0; h=Math.imul(h^(h>>>13),1274126177); h^=h>>>16; return (h>>>0)/4294967296; }
+// 筆尖遮罩：t=距離/半徑；回傳 0..1
+function tipMask(tip,d,r,x,y,seed){
+  if(tip===0){ let m=r+.5-d; if(m<=0) return 0; if(m>1) m=1; return r<.5 ? m*r*2 : m; }
+  const t=d/r; if(t>=1) return 0;
+  if(tip===1){ const m=1-t*t; return m*m; }
+  if(hash(x,y,seed)<.35) return 0; return (1-t*t)*(.4+.6*hash(y,x,seed+7));
+}
 
-// ============ 圖層 ============
+// ============ 圖層（記憶體陣列）============
 function makeLayer(name){
-  const c=mkCanvas(docW,docH), th=mkCanvas(96, Math.max(8,Math.round(96*docH/docW)));
-  return { id:++lid, name, cv:c, ctx:ctxOf(c), thumb:th, visible:true, opacity:1, blend:'source-over', alphaLock:false, clip:false, dirty:true, blob:null };
+  const th=mkCanvas(96, Math.max(8,Math.round(96*docH/docW)));
+  return { id:++lid, name, data:new Uint8ClampedArray(docW*docH*4), thumb:th, visible:true, opacity:1, blend:'source-over', alphaLock:false, clip:false, dirty:true, blob:null };
 }
 function makeBuffers(){
-  strokeCv=mkCanvas(docW,docH); scratchCv=mkCanvas(docW,docH); tmpCv=mkCanvas(docW,docH);
-  selCv=mkCanvas(docW,docH); selOv=mkCanvas(docW,docH); grpCv=clipCv=mergedCv=null;
-  for(const k in texPats) delete texPats[k];
-  hasSel=false; selBox=null;
+  tilesX=Math.ceil(docW/TS); tilesY=Math.ceil(docH/TS);
+  compBuf=new Uint8ClampedArray(docW*docH*4); compImg=new ImageData(compBuf,docW,docH); compCv=mkCanvas(docW,docH);
+  strokeBuf=new Float32Array(docW*docH); selMask=null; filterBuf=null;
+  selOv=mkCanvas(docW,docH); ovBuf=null; ovImg=null; hasSel=false; selBox=null;
+  dirtyTiles.clear(); markAll();
 }
 const curLayer = () => layers[active];
 function newDoc(w,h,bg=true){
   if(NET.online){ toast('連線中不能開新畫布'); return; }
   if(float) cancelTransform();
   docW=w; docH=h; layers=[]; layerCounter=0; clearHist(); makeBuffers();
-  if(bg){ const b=makeLayer('背景'); b.ctx.fillStyle='#fff'; b.ctx.fillRect(0,0,w,h); layers.push(b); }
+  if(bg){ const b=makeLayer('背景'); b.data.fill(255); layers.push(b); }
   layers.push(makeLayer('圖層'+(++layerCounter))); active=layers.length-1;
-  layers.forEach(markDirty); fitView(); renderLayers(); navDirty(); statusUI();
+  layers.forEach(markDirty); markAll(); fitView(); renderLayers(); navDirty(); statusUI();
 }
+// ---- 區塊讀寫 ----
+function clipRect(x,y,w,h){ x=Math.floor(x); y=Math.floor(y); const x1=Math.min(docW,x+Math.ceil(w)), y1=Math.min(docH,y+Math.ceil(h)); x=Math.max(0,x); y=Math.max(0,y); return { x, y, w:Math.max(0,x1-x), h:Math.max(0,y1-y) }; }
+function getRectOf(d,x,y,w,h){ const o=new Uint8ClampedArray(w*h*4); for(let r=0;r<h;r++){ const s=((y+r)*docW+x)*4; o.set(d.subarray(s,s+w*4),r*w*4); } return o; }
+const getRect = (L,x,y,w,h) => getRectOf(L.data,x,y,w,h);
+function putRect(L,x,y,w,h,src){ const d=L.data; for(let r=0;r<h;r++) d.set(src.subarray(r*w*4,(r+1)*w*4),((y+r)*docW+x)*4); markRect(x,y,w,h); }
+function rectToCanvas(src,w,h){ const c=mkCanvas(w,h); ctxOf(c).putImageData(new ImageData(src,w,h),0,0); return c; }
+const layerToCanvas = L => rectToCanvas(L.data,docW,docH);
+function readCanvas(c){ const x=c.getContext('2d',{ willReadFrequently:true }); return x.getImageData(0,0,c.width,c.height).data; }
+// 把一塊 RGBA（直通 alpha）寫進圖層；mode: 'copy' 取代、'over' 疊上
+function blitInto(L,src,sw,sh,dx,dy,mode){
+  const r=clipRect(dx,dy,sw,sh); if(!r.w||!r.h) return r; const d=L.data;
+  for(let y=0;y<r.h;y++){ const sy=r.y-dy+y, sx=r.x-dx;
+    if(mode==='copy'){ d.set(src.subarray((sy*sw+sx)*4,(sy*sw+sx+r.w)*4),((r.y+y)*docW+r.x)*4); continue; }
+    for(let x=0;x<r.w;x++){ const s=(sy*sw+sx+x)*4, p=((r.y+y)*docW+r.x+x)*4; const sa=src[s+3]/255; if(sa<=0) continue;
+      const da=d[p+3]/255, oa=sa+da*(1-sa);
+      for(let c=0;c<3;c++) d[p+c]=(src[s+c]*sa+d[p+c]*da*(1-sa))/oa; d[p+3]=oa*255; } }
+  markRect(r.x,r.y,r.w,r.h); return r;
+}
+function contentBoxOf(d){
+  const a=new Uint32Array(d.buffer,d.byteOffset,docW*docH); let x0=docW,y0=docH,x1=-1,y1=-1;
+  for(let y=0;y<docH;y++){ const row=y*docW; let rowHit=false;
+    for(let x=0;x<docW;x++) if(a[row+x]>>>24){ rowHit=true; if(x<x0)x0=x; break; }
+    if(!rowHit) continue; if(y<y0)y0=y; y1=y;
+    for(let x=docW-1;x>=0;x--) if(a[row+x]>>>24){ if(x>x1)x1=x; break; } }
+  return x1<0 ? null : { x:x0, y:y0, w:x1-x0+1, h:y1-y0+1 };
+}
+const contentBox = L => contentBoxOf(L.data);
 
-// ============ 合成 ============
-function ensureGrp(){ if(!grpCv){ grpCv=mkCanvas(docW,docH); clipCv=mkCanvas(docW,docH); } }
-function srcOf(i, live){
-  if(live && i===active){ if(filterPrev) return filterPrev; if(stroking) return composeActive(); if(float) return composeFloat(); }
-  return layers[i].cv;
+// ============ 合成（CPU，像 SAI）============
+// 只重算被弄髒的磁磚，算好後寫進一張畫布；螢幕每格只畫這一張（縮放、旋轉交給 GPU）。
+function markRect(x,y,w,h){ if(w<=0||h<=0||!tilesX) return;
+  const tx0=clamp(Math.floor(x/TS),0,tilesX-1), ty0=clamp(Math.floor(y/TS),0,tilesY-1), tx1=clamp(Math.floor((x+w-1)/TS),0,tilesX-1), ty1=clamp(Math.floor((y+h-1)/TS),0,tilesY-1);
+  for(let ty=ty0;ty<=ty1;ty++) for(let tx=tx0;tx<=tx1;tx++) dirtyTiles.add(ty*tilesX+tx); req(); }
+function markAll(){ for(let i=0;i<tilesX*tilesY;i++) dirtyTiles.add(i); req(); }
+function flushDirty(){
+  if(!dirtyTiles.size||!compCv) return; const cx=ctxOf(compCv);
+  for(const t of dirtyTiles){ const tx=t%tilesX, ty=(t/tilesX)|0, x0=tx*TS, y0=ty*TS, w=Math.min(TS,docW-x0), h=Math.min(TS,docH-y0);
+    compositeArea(x0,y0,w,h,compBuf,docW,x0,y0,true,true,layers,t); cx.putImageData(compImg,0,0,x0,y0,w,h); }
+  dirtyTiles.clear();
 }
-function drawLayers(c, live){
-  const n=layers.length; let i=0;
-  while(i<n){
-    const base=layers[i]; let j=i+1; while(j<n && layers[j].clip) j++;
+const BM={ 'source-over':0, multiply:1, screen:2, overlay:3, darken:4, lighten:5, 'color-dodge':6, 'color-burn':7, 'hard-light':8, 'soft-light':9, difference:10, exclusion:11, hue:12, saturation:13, color:14, luminosity:15, lighter:16 };
+let TB=null;
+function tileBufs(n){ if(!TB||TB.n<n){ const F=()=>new Float32Array(n); TB={ n, bR:F(), bG:F(), bB:F(), bA:F(), gR:F(), gG:F(), gB:F(), gA:F(), sR:F(), sG:F(), sB:F(), sA:F() }; } return TB; }
+// 可分離混合模式
+function sepB(m,b,s){
+  switch(m){
+    case 1: return b*s;
+    case 2: return b+s-b*s;
+    case 3: return b<=.5 ? 2*b*s : 1-2*(1-b)*(1-s);
+    case 4: return b<s?b:s;
+    case 5: return b>s?b:s;
+    case 6: return b<=0?0 : s>=1?1 : Math.min(1,b/(1-s));
+    case 7: return b>=1?1 : s<=0?0 : 1-Math.min(1,(1-b)/s);
+    case 8: return s<=.5 ? 2*b*s : 1-2*(1-b)*(1-s);
+    case 9: { if(s<=.5) return b-(1-2*s)*b*(1-b); const D=b<=.25?((16*b-12)*b+4)*b:Math.sqrt(b); return b+(2*s-1)*(D-b); }
+    case 10: return Math.abs(b-s);
+    case 11: return b+s-2*b*s;
+  }
+  return s;
+}
+// 不可分離混合模式（色相、飽和度、顏色、明度）
+let NR=0,NG2=0,NB=0;
+const lum=(r,g,b)=>.3*r+.59*g+.11*b;
+function clipC(r,g,b){ const l=lum(r,g,b), n=Math.min(r,g,b), x=Math.max(r,g,b);
+  if(n<0){ r=l+(r-l)*l/(l-n); g=l+(g-l)*l/(l-n); b=l+(b-l)*l/(l-n); }
+  if(x>1){ r=l+(r-l)*(1-l)/(x-l); g=l+(g-l)*(1-l)/(x-l); b=l+(b-l)*(1-l)/(x-l); }
+  NR=r; NG2=g; NB=b; }
+function setLum(r,g,b,l){ const d=l-lum(r,g,b); clipC(r+d,g+d,b+d); }
+function setSat(r,g,b,s){ const mx=Math.max(r,g,b), mn=Math.min(r,g,b), c=mx-mn; if(c<=0){ NR=NG2=NB=0; return; }
+  NR=(r-mn)*s/c; NG2=(g-mn)*s/c; NB=(b-mn)*s/c; }
+function nonSep(m,br,bg,bb,sr,sg,sb){
+  if(m===12){ setSat(sr,sg,sb,Math.max(br,bg,bb)-Math.min(br,bg,bb)); setLum(NR,NG2,NB,lum(br,bg,bb)); }
+  else if(m===13){ setSat(br,bg,bb,Math.max(sr,sg,sb)-Math.min(sr,sg,sb)); setLum(NR,NG2,NB,lum(br,bg,bb)); }
+  else if(m===14) setLum(sr,sg,sb,lum(br,bg,bb));
+  else setLum(br,bg,bb,lum(sr,sg,sb));
+}
+// 把 s 以模式 m、不透明度 op 疊到 b 上（W3C Compositing 公式，直通 alpha）
+function blendInto(bR,bG,bB,bA,sR,sG,sB,sA,op,m,n){
+  for(let k=0;k<n;k++){ const sa=sA[k]*op; if(sa<=0) continue; const ab=bA[k];
+    const cr=bR[k], cg=bG[k], cb=bB[k], xr=sR[k], xg=sG[k], xb=sB[k];
+    if(m===16){ const ao=Math.min(1,sa+ab); bR[k]=Math.min(1,(xr*sa+cr*ab)/ao); bG[k]=Math.min(1,(xg*sa+cg*ab)/ao); bB[k]=Math.min(1,(xb*sa+cb*ab)/ao); bA[k]=ao; continue; }
+    let mr,mg,mb;
+    if(m===0){ mr=xr; mg=xg; mb=xb; }
+    else if(m<12){ mr=sepB(m,cr,xr); mg=sepB(m,cg,xg); mb=sepB(m,cb,xb); }
+    else { nonSep(m,cr,cg,cb,xr,xg,xb); mr=NR; mg=NG2; mb=NB; }
+    const ia=1-ab; mr=ia*xr+ab*mr; mg=ia*xg+ab*mg; mb=ia*xb+ab*mb;
+    const ao=sa+ab*(1-sa), f=ab*(1-sa);
+    bR[k]=(sa*mr+f*cr)/ao; bG[k]=(sa*mg+f*cg)/ao; bB[k]=(sa*mb+f*cb)/ao; bA[k]=ao; }
+}
+// 剪裁群組：只改顏色、不改 alpha（source-atop＋混合模式）
+function blendAtop(bR,bG,bB,bA,sR,sG,sB,sA,op,m,n){
+  for(let k=0;k<n;k++){ const sa=sA[k]*op, ab=bA[k]; if(sa<=0||ab<=0) continue;
+    const cr=bR[k], cg=bG[k], cb=bB[k], xr=sR[k], xg=sG[k], xb=sB[k]; let mr,mg,mb;
+    if(m===0||m===16){ mr=xr; mg=xg; mb=xb; } else if(m<12){ mr=sepB(m,cr,xr); mg=sepB(m,cg,xg); mb=sepB(m,cb,xb); } else { nonSep(m,cr,cg,cb,xr,xg,xb); mr=NR; mg=NG2; mb=NB; }
+    const ia=1-ab; mr=ia*xr+ab*mr; mg=ia*xg+ab*mg; mb=ia*xb+ab*mb;
+    bR[k]=sa*mr+(1-sa)*cr; bG[k]=sa*mg+(1-sa)*cg; bB[k]=sa*mb+(1-sa)*cb; }
+}
+// 讀取圖層來源（含畫到一半的筆畫、濾鏡預覽）
+const SP=new Float32Array(4);
+function strokeFactor(x,y){ let f=1; if(curTexD) f*=1-curTexS*curTexD[(y&511)*TEXN+(x&511)]/255; if(hasSel) f*=selMask[y*docW+x]/255; return f; }
+function strokePixel(r,g,b,a,c){
+  if(curErase){ SP[0]=r; SP[1]=g; SP[2]=b; SP[3]=a*(1-c); return; }
+  if(lockA){ SP[0]=r+(SR-r)*c; SP[1]=g+(SG-g)*c; SP[2]=b+(SB-b)*c; SP[3]=a; return; }
+  const oa=c+a*(1-c); if(oa<=0){ SP[0]=SP[1]=SP[2]=SP[3]=0; return; }
+  SP[0]=(SR*c+r*a*(1-c))/oa; SP[1]=(SG*c+g*a*(1-c))/oa; SP[2]=(SB*c+b*a*(1-c))/oa; SP[3]=oa;
+}
+function loadSrc(L,live,x0,y0,w,h,sR,sG,sB,sA){
+  const d=(live&&filterBuf)?filterBuf:L.data, st=live&&stroking&&strokeKind==='cov'; let k=0;
+  for(let y=0;y<h;y++){ let i=(y0+y)*docW+x0, p=i*4;
+    for(let x=0;x<w;x++,i++,p+=4,k++){
+      let r=d[p]/255, g=d[p+1]/255, b=d[p+2]/255, a=d[p+3]/255;
+      if(st){ const cv=strokeBuf[i]; if(cv>0){ const c=cv*curOpacity*strokeFactor(x0+x,y0+y); if(c>0){ strokePixel(r,g,b,a,c); r=SP[0]; g=SP[1]; b=SP[2]; a=SP[3]; } } }
+      sR[k]=r; sG[k]=g; sB[k]=b; sA[k]=a; } }
+}
+// 合成一個區域：checker=true 時以棋盤格為底（畫面用），false 時保留透明（匯出用）
+let belowCache=null;
+const belowOK = () => stroking && !filterBuf && active>0 && !layers[active].clip && !(layers[active+1]&&layers[active+1].clip);
+function compositeArea(x0,y0,w,h,out,stride,ox,oy,checker,live,list,tkey){
+  const n=w*h, B=tileBufs(n), act=layers[active];
+  let i=0;
+  if(tkey!==undefined && live && checker && list===layers && belowOK()){
+    if(!belowCache) belowCache=new Map();
+    let c=belowCache.get(tkey);
+    if(!c){ compositeArea(x0,y0,w,h,out,stride,ox,oy,true,false,layers.slice(0,active)); c=new Float32Array(n*3); c.set(B.bR.subarray(0,n),0); c.set(B.bG.subarray(0,n),n); c.set(B.bB.subarray(0,n),2*n); belowCache.set(tkey,c); }
+    B.bR.set(c.subarray(0,n)); B.bG.set(c.subarray(n,2*n)); B.bB.set(c.subarray(2*n,3*n)); B.bA.fill(1,0,n);
+    i=active;
+  } else if(checker){ let k=0; for(let y=0;y<h;y++) for(let x=0;x<w;x++,k++){ const c=(((x0+x)>>4)+((y0+y)>>4))&1?.84:1; B.bR[k]=B.bG[k]=B.bB[k]=c; B.bA[k]=1; } }
+  else { B.bR.fill(0,0,n); B.bG.fill(0,0,n); B.bB.fill(0,0,n); B.bA.fill(0,0,n); }
+  const N=list.length;
+  while(i<N){
+    const base=list[i]; let j=i+1; while(j<N && list[j].clip) j++;
     if(base.visible){
-      const bs=srcOf(i,live); let clipVis=false; for(let k=i+1;k<j;k++) if(layers[k].visible){ clipVis=true; break; }
-      if(!clipVis){ c.globalAlpha=base.opacity; c.globalCompositeOperation=base.blend; c.drawImage(bs,0,0); }
+      let clipVis=false; for(let k=i+1;k<j;k++) if(list[k].visible){ clipVis=true; break; }
+      loadSrc(base,live&&base===act,x0,y0,w,h,B.sR,B.sG,B.sB,B.sA);
+      if(!clipVis) blendInto(B.bR,B.bG,B.bB,B.bA,B.sR,B.sG,B.sB,B.sA,base.opacity,BM[base.blend]||0,n);
       else {
-        ensureGrp(); const g=ctxOf(grpCv), t=ctxOf(clipCv);
-        g.globalAlpha=1; g.globalCompositeOperation='source-over'; g.clearRect(0,0,docW,docH); g.drawImage(bs,0,0);
-        for(let k=i+1;k<j;k++){ const L=layers[k]; if(!L.visible) continue;
-          t.globalAlpha=1; t.globalCompositeOperation='source-over'; t.clearRect(0,0,docW,docH); t.drawImage(srcOf(k,live),0,0);
-          t.globalCompositeOperation='destination-in'; t.drawImage(bs,0,0); t.globalCompositeOperation='source-over';
-          g.globalAlpha=L.opacity; g.globalCompositeOperation=L.blend; g.drawImage(clipCv,0,0); }
-        g.globalAlpha=1; g.globalCompositeOperation='source-over';
-        c.globalAlpha=base.opacity; c.globalCompositeOperation=base.blend; c.drawImage(grpCv,0,0);
+        B.gR.set(B.sR.subarray(0,n)); B.gG.set(B.sG.subarray(0,n)); B.gB.set(B.sB.subarray(0,n)); B.gA.set(B.sA.subarray(0,n));
+        for(let k=i+1;k<j;k++){ const L=list[k]; if(!L.visible) continue; loadSrc(L,live&&L===act,x0,y0,w,h,B.sR,B.sG,B.sB,B.sA);
+          blendAtop(B.gR,B.gG,B.gB,B.gA,B.sR,B.sG,B.sB,B.sA,L.opacity,BM[L.blend]||0,n); }
+        blendInto(B.bR,B.bG,B.bB,B.bA,B.gR,B.gG,B.gB,B.gA,base.opacity,BM[base.blend]||0,n);
       }
     }
     i=j;
   }
-  c.globalAlpha=1; c.globalCompositeOperation='source-over';
+  let k=0;
+  for(let y=0;y<h;y++){ let p=((oy+y)*stride+ox)*4;
+    for(let x=0;x<w;x++,k++,p+=4){ out[p]=B.bR[k]*255+.5; out[p+1]=B.bG[k]*255+.5; out[p+2]=B.bB[k]*255+.5; out[p+3]=checker?255:B.bA[k]*255+.5; } }
 }
-function mergedCanvas(){
-  if(!mergedCv) mergedCv=mkCanvas(docW,docH,{ willReadFrequently:true });
-  const x=ctxOf(mergedCv); x.clearRect(0,0,docW,docH); drawLayers(x,false); return mergedCv;
+// 整張合併（不含棋盤格）
+function mergedData(list=layers){
+  const out=new Uint8ClampedArray(docW*docH*4);
+  for(let y=0;y<docH;y+=TS) for(let x=0;x<docW;x+=TS) compositeArea(x,y,Math.min(TS,docW-x),Math.min(TS,docH-y),out,docW,x,y,false,false,list);
+  return out;
 }
+const mergedCanvas = () => rectToCanvas(mergedData(),docW,docH);
 
-// ============ 繪製 ============
+// ============ 繪製（螢幕）============
 let needs=false; function req(){ if(!needs){ needs=true; requestAnimationFrame(render); } }
-let checker=null;
 const cursor={ x:0, y:0, show:false };
 function render(){
   needs=false; const c=vctx;
+  flushDirty();
   c.setTransform(1,0,0,1,0,0); c.globalAlpha=1; c.globalCompositeOperation='source-over';
   c.fillStyle='#18191c'; c.fillRect(0,0,cv.width,cv.height);
-  if(!checker){ const t=mkCanvas(16,16), x=ctxOf(t); x.fillStyle='#fff'; x.fillRect(0,0,16,16); x.fillStyle='#d6d6d6'; x.fillRect(0,0,8,8); x.fillRect(8,8,8,8); checker=c.createPattern(t,'repeat'); }
   const T=new DOMMatrix().scaleSelf(dpr,dpr).multiplySelf(M);
   c.setTransform(T);
   c.shadowColor='#000a'; c.shadowBlur=24; c.fillStyle='#fff'; c.fillRect(0,0,docW,docH); c.shadowBlur=0; c.shadowColor='transparent';
-  checker.setTransform(new DOMMatrix().scaleSelf(1/view.zoom,1/view.zoom)); c.fillStyle=checker; c.fillRect(0,0,docW,docH);
   c.imageSmoothingEnabled = view.zoom<2 || Math.abs(view.rot)%90>.01; c.imageSmoothingQuality='high';
-  drawLayers(c,true);
+  if(compCv) c.drawImage(compCv,0,0);
+  if(float){ c.save(); c.setTransform(T.multiply(floatM())); c.imageSmoothingEnabled=true; c.drawImage(float.cv,0,0); c.restore(); }
   if(NET.online) drawPreviews(c);
-  if(hasSel || selDrawing){ c.drawImage(selOv,0,0); }
+  if(hasSel || selDrawing){ c.drawImage(selOv,0,0);
+    if(selBox && !selDrawing){ c.save(); c.lineWidth=1/view.zoom; c.setLineDash([6/view.zoom,4/view.zoom]); c.strokeStyle='rgba(30,100,255,.95)'; c.strokeRect(selBox.x,selBox.y,selBox.w,selBox.h); c.restore(); } }
   if(SET.sym!=='none'){ c.save(); c.lineWidth=1/view.zoom; c.setLineDash([6/view.zoom,6/view.zoom]); c.strokeStyle='#00b4ff'; c.beginPath();
     const cx=docW/2, cy=docH/2, R=Math.hypot(docW,docH);
     if(SET.sym==='v'||SET.sym==='vh'){ c.moveTo(cx,0); c.lineTo(cx,docH); }
@@ -683,50 +796,36 @@ function render(){
 }
 const panLike = () => spaceDown || mode==='pan' || mode==='gesture' || mode==='rot' || mode==='zoomdrag';
 
-// ============ 筆畫合成 ============
-let stroking=false, curOpacity=1, curErase=false, curTex=null, curTexS=0, bbox=null, strokeSrc=null, useGL=false;
+// ============ 筆畫狀態 ============
+let stroking=false, strokeKind=null, curOpacity=1, curErase=false, curTexD=null, curTexS=0, bbox=null, SR=0, SG=0, SB=0, lockA=false;
 const emptyBox = () => ({ x0:Infinity, y0:Infinity, x1:-Infinity, y1:-Infinity });
 function growBox(x0,y0,x1,y1){ if(x0<bbox.x0)bbox.x0=x0; if(y0<bbox.y0)bbox.y0=y0; if(x1>bbox.x1)bbox.x1=x1; if(y1>bbox.y1)bbox.y1=y1; }
 function intBox(){ const x=clamp(Math.floor(bbox.x0),0,docW), y=clamp(Math.floor(bbox.y0),0,docH), x1=clamp(Math.ceil(bbox.x1),0,docW), y1=clamp(Math.ceil(bbox.y1),0,docH); return { x, y, w:x1-x, h:y1-y }; }
-function beginStroke(opacity, erase, tex, texS, gl){
-  useGL=!!gl; strokeSrc=useGL?GL.cv:strokeCv;
-  stroking=true; curOpacity=opacity; curErase=!!erase; curTex=tex&&tex!=='none'?tex:null; curTexS=texS||0; bbox=emptyBox();
-  const s=ctxOf(scratchCv); s.clearRect(0,0,docW,docH); s.drawImage(curLayer().cv,0,0);
+// 覆蓋率筆畫：筆觸先累積在 strokeBuf，放開時一次以「整筆不透明度」寫入圖層（麥克筆不會越疊越深）
+function beginStroke(opacity, erase, tex, texS){
+  stroking=true; strokeKind='cov'; curOpacity=opacity; curErase=!!erase; curTexD=tex&&tex!=='none'?getTexData(tex):null; curTexS=texS||0; bbox=emptyBox();
+  const f=hexRgb(fgHex); SR=f.r/255; SG=f.g/255; SB=f.b/255; lockA=curLayer().alphaLock;
 }
-function strokeSource(b){
-  if(useGL) glFlush();
-  if(!hasSel && !curTex) return strokeSrc;
-  const t=ctxOf(tmpCv); t.globalAlpha=1; t.globalCompositeOperation='source-over'; t.clearRect(b.x,b.y,b.w,b.h);
-  t.drawImage(strokeSrc,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h);
-  if(curTex){ t.globalCompositeOperation='destination-out'; t.globalAlpha=curTexS; t.fillStyle=texPattern(curTex); t.fillRect(b.x,b.y,b.w,b.h); t.globalAlpha=1; }
-  if(hasSel){ t.globalCompositeOperation='destination-in'; t.drawImage(selCv,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h); }
-  t.globalCompositeOperation='source-over'; return tmpCv;
-}
-function compositeStroke(ctx,L,b){
-  const src=strokeSource(b);
-  ctx.globalAlpha=curOpacity; ctx.globalCompositeOperation = curErase ? 'destination-out' : (L.alphaLock ? 'source-atop' : 'source-over');
-  ctx.drawImage(src,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h); ctx.globalAlpha=1; ctx.globalCompositeOperation='source-over';
-}
-function composeActive(){
-  const L=curLayer(), b=intBox(); if(b.w<=0||b.h<=0) return L.cv;
-  const s=ctxOf(scratchCv); s.clearRect(b.x,b.y,b.w,b.h); s.drawImage(L.cv,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h);
-  compositeStroke(s,L,b); return scratchCv;
-}
-function commitStroke(label){
-  const L=curLayer(), b=intBox(); stroking=false;
+function commitStroke(label,previewed){
+  const L=curLayer(), b=intBox(); stroking=false; strokeKind=null; belowCache=null;
   if(b.w>0 && b.h>0){
-    const before=L.ctx.getImageData(b.x,b.y,b.w,b.h);
-    compositeStroke(L.ctx,L,b);
-    pushHist({ t:'px', L, x:b.x, y:b.y, before, after:L.ctx.getImageData(b.x,b.y,b.w,b.h) },label);
-    if(useGL) glClear(); else ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); markDirty(L);
+    const before=getRect(L,b.x,b.y,b.w,b.h), d=L.data, S=strokeBuf;
+    for(let y=b.y;y<b.y+b.h;y++){ let i=y*docW+b.x, p=i*4;
+      for(let x=b.x;x<b.x+b.w;x++,i++,p+=4){ const cv=S[i]; if(cv<=0) continue; S[i]=0;
+        const c=cv*curOpacity*strokeFactor(x,y); if(c<=0) continue;
+        strokePixel(d[p]/255,d[p+1]/255,d[p+2]/255,d[p+3]/255,c);
+        d[p]=SP[0]*255+.5; d[p+1]=SP[1]*255+.5; d[p+2]=SP[2]*255+.5; d[p+3]=SP[3]*255+.5; } }
+    pushHist({ t:'px', L, x:b.x, y:b.y, w:b.w, h:b.h, before, after:getRect(L,b.x,b.y,b.w,b.h) },label);
+    if(!previewed) markRect(b.x,b.y,b.w,b.h); markDirty(L);
   }
-  useGL=false; req();
+  curTexD=null; req();
 }
+function clearStrokeBuf(){ if(!bbox) return; const b=intBox(); for(let y=b.y;y<b.y+b.h;y++) strokeBuf.fill(0,y*docW+b.x,y*docW+b.x+b.w); markRect(b.x,b.y,b.w,b.h); }
 function cancelStroke(){
-  if(stroking){ const b=intBox(); if(useGL){ GL.n=0; glClear(); } else if(b.w>0) ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); stroking=false; useGL=false; }
-  if(direct){ curLayer().ctx.putImageData(direct.before,0,0); direct=null; }
+  if(stroking && strokeKind==='cov'){ clearStrokeBuf(); }
+  if(direct){ const L=curLayer(); L.data.set(direct.before); markAll(); direct=null; }
   if(selStroke){ restoreSel(selStroke.before); selStroke=null; selDrawing=false; }
-  st=null; req();
+  stroking=false; strokeKind=null; curTexD=null; st=null; belowCache=null; netPvEnd(); req();
 }
 
 // ============ 對稱 ============
@@ -740,181 +839,120 @@ function updSym(){
   req();
 }
 
-// ============ GPU 筆刷引擎（WebGL2）============
-// 每個筆觸點是一個 instanced quad，一次 draw call 畫完整批；
-// 混色筆在 shader 內直接讀圖層材質（mipmap 依筆刷大小取平均），不需要把像素讀回 CPU。
-const GL={ ok:false, failed:false, n:0, cap:0, data:null, rgb:[0,0,0] };
-const GL_VS=`#version 300 es
-layout(location=0) in vec4 a_p; layout(location=1) in vec4 a_c; layout(location=2) in vec4 a_t;
-uniform vec2 u_doc;
-out vec2 v_uv; out vec3 v_c; out float v_a; out vec2 v_tr; out vec2 v_ct; out float v_lod; flat out float v_tip; out float v_bl;
-void main(){
-  vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
-  vec2 p=a_p.xy+(q*2.0-1.0)*a_p.z;
-  v_uv=q; v_c=a_c.rgb; v_tip=a_c.a; v_a=a_p.w; v_tr=a_t.xy/u_doc; v_ct=a_p.xy/u_doc; v_bl=a_t.z; v_lod=log2(max(1.0,a_p.z*0.8));
-  gl_Position=vec4(p.x/u_doc.x*2.0-1.0,1.0-p.y/u_doc.y*2.0,0.0,1.0);
-}`;
-const GL_FS=`#version 300 es
-precision highp float; precision highp sampler2DArray;
-uniform sampler2DArray u_tips; uniform sampler2D u_layer; uniform float u_mix,u_keep,u_dil;
-in vec2 v_uv; in vec3 v_c; in float v_a; in vec2 v_tr; in vec2 v_ct; in float v_lod; flat in float v_tip; in float v_bl;
-out vec4 o;
-void main(){
-  float m=texture(u_tips,vec3(v_uv,v_tip)).a;
-  vec3 c=v_c; float a=v_a*m;
-  if(u_mix>0.5){
-    vec4 s=vec4(0.0);
-    for(int i=0;i<6;i++){ float t=(float(i)+0.5)/6.0; s+=textureLod(u_layer,mix(v_ct,v_tr,t),v_lod)*(1.15-t*0.3); }
-    s/=6.0*0.85;
-    vec3 sc=s.a>0.004?s.rgb/s.a:c;
-    c=mix(c,sc,v_bl);
-    a*=(u_keep>0.5?1.0:mix(1.0,s.a,v_bl))*(1.0-u_dil*0.85);
-  }
-  a=clamp(a,0.0,1.0); o=vec4(c*a,a);
-}`;
-const TIP_INDEX={ hard:0, soft:1, grain:2 };
-function glInit(){
-  if(GL.failed || !SET.gpu) return false;
-  if(GL.ok && GL.w===docW && GL.h===docH) return true;
-  try{
-    if(!GL.gl){
-      const c=document.createElement('canvas'); c.width=docW; c.height=docH;
-      const gl=c.getContext('webgl2',{ premultipliedAlpha:true, preserveDrawingBuffer:true, antialias:false, alpha:true, depth:false, stencil:false });
-      if(!gl){ GL.failed=true; return false; }
-      const sh=(t,src)=>{ const x=gl.createShader(t); gl.shaderSource(x,src); gl.compileShader(x); if(!gl.getShaderParameter(x,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
-      const pr=gl.createProgram(); gl.attachShader(pr,sh(gl.VERTEX_SHADER,GL_VS)); gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,GL_FS)); gl.linkProgram(pr);
-      if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
-      gl.useProgram(pr);
-      const U=n=>gl.getUniformLocation(pr,n);
-      GL.u={ doc:U('u_doc'), mix:U('u_mix'), keep:U('u_keep'), dil:U('u_dil') };
-      gl.uniform1i(U('u_tips'),0); gl.uniform1i(U('u_layer'),1);
-      const names=[['hard',0],['soft',0],['grain',0],['grain',1],['grain',2],['grain',3]];
-      const data=new Uint8Array(TIPSZ*TIPSZ*4*names.length);
-      names.forEach(([t,i],k)=>data.set(ctxOf(getMask(t,i)).getImageData(0,0,TIPSZ,TIPSZ).data,k*TIPSZ*TIPSZ*4));
-      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());
-      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
-      gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,TIPSZ,TIPSZ,names.length,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
-      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.activeTexture(gl.TEXTURE1); GL.layerTex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,GL.layerTex);
-      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
-      gl.bindVertexArray(gl.createVertexArray()); GL.buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,GL.buf);
-      for(let i=0;i<3;i++){ gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,i*16); gl.vertexAttribDivisor(i,1); }
-      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); gl.clearColor(0,0,0,0);
-      c.addEventListener('webglcontextlost',e=>{ e.preventDefault(); GL.ok=false; GL.failed=true; toast('GPU 筆刷引擎中斷，已改用一般模式'); });
-      GL.gl=gl; GL.cv=c; GL.cap=4096; GL.data=new Float32Array(GL.cap*12);
-    }
-    const gl=GL.gl; GL.cv.width=docW; GL.cv.height=docH; gl.viewport(0,0,docW,docH); gl.uniform2f(GL.u.doc,docW,docH); gl.clear(gl.COLOR_BUFFER_BIT);
-    GL.w=docW; GL.h=docH; GL.ok=true; return true;
-  }catch(err){ console.warn('GPU 筆刷引擎無法啟用：',err); GL.failed=true; GL.ok=false; return false; }
-}
-function glBegin(T,L){
-  const gl=GL.gl, mix=T.kind==='mix';
-  gl.uniform1f(GL.u.mix,mix?1:0); gl.uniform1f(GL.u.keep,T.keepOp?1:0); gl.uniform1f(GL.u.dil,mix?T.dilute:0);
-  if(mix){ gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,GL.layerTex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
-    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,L.cv); gl.generateMipmap(gl.TEXTURE_2D); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false); }
-  const f=hexRgb(fgHex); GL.rgb=[f.r/255,f.g/255,f.b/255]; GL.n=0; gl.clear(gl.COLOR_BUFFER_BIT);
-}
-function glStamp(x,y,r,a,tip,tx,ty,bl){
-  if(GL.n>=GL.cap){ const d=new Float32Array(GL.cap*2*12); d.set(GL.data); GL.data=d; GL.cap*=2; }
-  const d=GL.data, o=GL.n*12, c=GL.rgb;
-  d[o]=x; d[o+1]=y; d[o+2]=r; d[o+3]=a; d[o+4]=c[0]; d[o+5]=c[1]; d[o+6]=c[2]; d[o+7]=tip; d[o+8]=tx; d[o+9]=ty; d[o+10]=bl; d[o+11]=0;
-  GL.n++;
-}
-function glFlush(){ if(!GL.n) return; const gl=GL.gl; gl.bindBuffer(gl.ARRAY_BUFFER,GL.buf); gl.bufferData(gl.ARRAY_BUFFER,GL.data.subarray(0,GL.n*12),gl.STREAM_DRAW); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,GL.n); GL.n=0; }
-function glClear(){ if(GL.gl){ GL.n=0; GL.gl.clear(GL.gl.COLOR_BUFFER_BIT); } }
-
-// ============ 筆刷引擎 ============
-let st=null, mixSt=null;
+// ============ 筆刷引擎（直接寫記憶體）============
+let st=null, mixSt=null, direct=null, selStroke=null, selDrawing=false;
 const pressure = p => clamp(SET.minP + (1-SET.minP)*Math.pow(clamp(p,0,1),SET.curve), 0, 1);
 const radius = (T,p) => Math.max(.35, T.size*(T.sizeP ? T.minS+(1-T.minS)*p : 1)/2);
 const stepOf = (T,p) => Math.max(.4, radius(T,p)*2*(T.spacing||.05));
 const stabN = () => SET.stab<=0 ? 1 : Math.round(1+SET.stab*1.7);
-function sampleAt(x,y,r){
-  const s=Math.max(1,Math.min(5,Math.round(r*.4))), n=2*s+1;
-  const d=curLayer().ctx.getImageData(Math.round(x)-s,Math.round(y)-s,n,n).data;
-  let R=0,G=0,B=0,A=0; for(let i=0;i<d.length;i+=4){ const a=d[i+3]; R+=d[i]*a; G+=d[i+1]*a; B+=d[i+2]*a; A+=a; }
-  if(!A) return null; return { r:R/A, g:G/A, b:B/A, a:A/(n*n)/255 };
+// 覆蓋率筆觸
+function covStamp(cx,cy,r,a,tip,seed){
+  const x0=Math.max(0,Math.floor(cx-r-1)), y0=Math.max(0,Math.floor(cy-r-1)), x1=Math.min(docW-1,Math.ceil(cx+r+1)), y1=Math.min(docH-1,Math.ceil(cy+r+1));
+  if(x0>x1||y0>y1) return; const S=strokeBuf, R2=(r+1)*(r+1);
+  for(let y=y0;y<=y1;y++){ const dy=y+.5-cy, dy2=dy*dy; if(dy2>R2) continue; let i=y*docW+x0;
+    for(let x=x0;x<=x1;x++,i++){ const dx=x+.5-cx, d2=dx*dx+dy2; if(d2>R2) continue;
+      const m=tipMask(tip,Math.sqrt(d2),r,x,y,seed); if(m<=0) continue; const v=m*a, c=S[i]; S[i]=c+v*(1-c); } }
+  growBox(x0,y0,x1+1,y1+1); markRect(x0,y0,x1-x0+1,y1-y0+1);
 }
-function mixColor(T,x,y,r,p){
-  const f=hexRgb(fgHex);
-  if((mixSt.n++ & 1)===0){ const s=sampleAt(x,y,r); const P=mixSt.P, k=1-T.persist*.95;
+// 混色筆觸：直接讀寫圖層（顏料會跟畫布、跟自己剛畫的顏色混在一起）
+function sampleLayer(L,cx,cy,r){
+  const d=L.data, rr=Math.max(1,r*.6), n=r<3?1:r<8?3:5; let R=0,G=0,B=0,A=0,cnt=0;
+  for(let j=0;j<n;j++) for(let i=0;i<n;i++){ const x=Math.round(cx+(n>1?(i/(n-1)*2-1):0)*rr), y=Math.round(cy+(n>1?(j/(n-1)*2-1):0)*rr); cnt++;
+    if(x<0||y<0||x>=docW||y>=docH) continue; const p=(y*docW+x)*4, a=d[p+3]; R+=d[p]*a; G+=d[p+1]*a; B+=d[p+2]*a; A+=a; }
+  return A ? { r:R/A, g:G/A, b:B/A, a:A/cnt/255 } : null;
+}
+function mixStamp(L,cx,cy,r,p,T,seed){
+  const f=hexRgb(fgHex), P=mixSt.P;
+  if((mixSt.n++ & 1)===0){ const s=sampleLayer(L,cx,cy,r), k=1-T.persist*.95;
     if(s){ P.r=lerp(P.r,s.r,k); P.g=lerp(P.g,s.g,k); P.b=lerp(P.b,s.b,k); P.a=lerp(P.a,s.a,k); } else P.a=lerp(P.a,0,k); }
-  const P=mixSt.P, bl=T.blend*(T.blendP?p:1);
-  return { r:lerp(f.r,P.r,bl), g:lerp(f.g,P.g,bl), b:lerp(f.b,P.b,bl), a:(T.keepOp?1:lerp(1,P.a,bl))*(1-T.dilute*.85) };
+  const bl=T.blend*(T.blendP?p:1);
+  const cr=lerp(f.r,P.r,bl)/255, cg=lerp(f.g,P.g,bl)/255, cb=lerp(f.b,P.b,bl)/255;
+  const a=T.flow*(T.flowP?(.08+.92*p):1)*T.opacity*(T.keepOp?1:lerp(1,P.a,bl))*(1-T.dilute*.85);
+  const tip=TIP_ID[T.tip]||0, tex=T.tex&&T.tex!=='none'?getTexData(T.tex):null, texS=T.texS||0, lock=L.alphaLock, d=L.data;
+  const x0=Math.max(0,Math.floor(cx-r-1)), y0=Math.max(0,Math.floor(cy-r-1)), x1=Math.min(docW-1,Math.ceil(cx+r+1)), y1=Math.min(docH-1,Math.ceil(cy+r+1)), R2=(r+1)*(r+1);
+  for(let y=y0;y<=y1;y++){ const dy=y+.5-cy, dy2=dy*dy; if(dy2>R2) continue;
+    for(let x=x0;x<=x1;x++){ const dx=x+.5-cx, d2=dx*dx+dy2; if(d2>R2) continue;
+      let m=tipMask(tip,Math.sqrt(d2),r,x,y,seed)*a; if(m<=0) continue;
+      if(tex) m*=1-texS*tex[(y&511)*TEXN+(x&511)]/255; if(hasSel) m*=selMask[y*docW+x]/255; if(m<=0) continue; if(m>1) m=1;
+      const q=(y*docW+x)*4, da=d[q+3]/255;
+      if(lock){ d[q]+=(cr*255-d[q])*m; d[q+1]+=(cg*255-d[q+1])*m; d[q+2]+=(cb*255-d[q+2])*m; continue; }
+      const oa=m+da*(1-m); d[q]=(cr*255*m+d[q]*da*(1-m))/oa; d[q+1]=(cg*255*m+d[q+1]*da*(1-m))/oa; d[q+2]=(cb*255*m+d[q+2]*da*(1-m))/oa; d[q+3]=oa*255; } }
+  growBox(x0,y0,x1+1,y1+1); markRect(x0,y0,x1-x0+1,y1-y0+1);
 }
-function stampPaint(x,y,p){
-  const T=tcfg(), r=radius(T,p), sx=strokeCv._ctx||ctxOf(strokeCv);
-  let a=T.flow*(T.flowP?(.08+.92*p):1);
-  if(useGL){
-    const tip=TIP_INDEX[T.tip]+(T.tip==='grain'?(Math.random()*4|0):0), mix=T.kind==='mix', bl=mix?T.blend*(T.blendP?p:1):0;
-    const dir=st&&st.dir, back=mix&&dir?{ x:x-dir.x*(0.4+T.persist*9)*r, y:y-dir.y*(0.4+T.persist*9)*r }:{ x, y };
-    for(const m of symMats){ const q=m.transformPoint({x,y}), b=m.transformPoint(back);
-      glStamp(q.x,q.y,r,clamp(a,0,1),tip,b.x,b.y,bl); growBox(q.x-r-2,q.y-r-2,q.x+r+2,q.y+r+2); }
-    return;
+// 塗抹：把上一個位置的顏色（含透明度）推到目前位置
+let smudgeTmp=new Uint8ClampedArray(4);
+function smudgeStamp(L,prev,cur,r,p,T){
+  const dx=Math.round(cur.x-prev.x), dy=Math.round(cur.y-prev.y);
+  const x0=Math.max(0,Math.floor(cur.x-r-1)), y0=Math.max(0,Math.floor(cur.y-r-1)), x1=Math.min(docW-1,Math.ceil(cur.x+r+1)), y1=Math.min(docH-1,Math.ceil(cur.y+r+1));
+  if(x0>x1||y0>y1) return; const w=x1-x0+1, h=y1-y0+1, d=L.data, str=clamp(T.strength*(T.sizeP?.5+.5*p:1),0,1);
+  if(smudgeTmp.length<w*h*4) smudgeTmp=new Uint8ClampedArray(w*h*4);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const sx=clamp(x0+x-dx,0,docW-1), sy=clamp(y0+y-dy,0,docH-1), s=(sy*docW+sx)*4, t=(y*w+x)*4; smudgeTmp[t]=d[s]; smudgeTmp[t+1]=d[s+1]; smudgeTmp[t+2]=d[s+2]; smudgeTmp[t+3]=d[s+3]; }
+  directBlend(L,smudgeTmp,x0,y0,w,h,cur.x,cur.y,r,str);
+}
+// 模糊：對筆刷範圍做盒狀模糊，再依筆尖遮罩混合回去
+let blurA=new Float32Array(4), blurB=new Float32Array(4);
+function blurStamp(L,cur,r,p,T){
+  const br=Math.max(1,Math.round(r*.22)), x0=Math.max(0,Math.floor(cur.x-r-1-br)), y0=Math.max(0,Math.floor(cur.y-r-1-br)), x1=Math.min(docW-1,Math.ceil(cur.x+r+1+br)), y1=Math.min(docH-1,Math.ceil(cur.y+r+1+br));
+  if(x0>x1||y0>y1) return; const w=x1-x0+1, h=y1-y0+1, n=w*h*4, d=L.data, str=clamp(T.strength*(T.sizeP?.5+.5*p:1),0,1);
+  if(blurA.length<n){ blurA=new Float32Array(n); blurB=new Float32Array(n); }
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++){ const s=((y0+y)*docW+x0+x)*4, t=(y*w+x)*4, a=d[s+3]/255; blurA[t]=d[s]*a; blurA[t+1]=d[s+1]*a; blurA[t+2]=d[s+2]*a; blurA[t+3]=d[s+3]; }
+  const pass=(src,dst,horiz)=>{ const L1=horiz?w:h, L2=horiz?h:w, k=1/(2*br+1);
+    for(let o=0;o<L2;o++) for(let c=0;c<4;c++){ let acc=0; const at=t=>((horiz?o*w+clamp(t,0,w-1):clamp(t,0,h-1)*w+o)*4+c);
+      for(let t=-br;t<=br;t++) acc+=src[at(t)];
+      for(let t=0;t<L1;t++){ dst[at(t)]=acc*k; acc+=src[at(t+br+1)]-src[at(t-br)]; } } };
+  pass(blurA,blurB,true); pass(blurB,blurA,false);
+  if(smudgeTmp.length<n) smudgeTmp=new Uint8ClampedArray(n);
+  for(let t=0;t<n;t+=4){ const a=blurA[t+3]; smudgeTmp[t+3]=a; const f=a>0?255/a:0; smudgeTmp[t]=blurA[t]*f; smudgeTmp[t+1]=blurA[t+1]*f; smudgeTmp[t+2]=blurA[t+2]*f; }
+  directBlend(L,smudgeTmp,x0,y0,w,h,cur.x,cur.y,r,str);
+}
+// 以預乘 alpha 線性混合：out = lerp(原圖, src, 遮罩×強度)
+function directBlend(L,src,x0,y0,w,h,cx,cy,r,str){
+  const d=L.data, lock=L.alphaLock, R2=(r+1)*(r+1);
+  for(let y=0;y<h;y++){ const yy=y0+y, dy=yy+.5-cy, dy2=dy*dy; if(dy2>R2) continue;
+    for(let x=0;x<w;x++){ const xx=x0+x, dx=xx+.5-cx, d2=dx*dx+dy2; if(d2>R2) continue;
+      let m=tipMask(1,Math.sqrt(d2),r,xx,yy,0)*str; if(hasSel) m*=selMask[yy*docW+xx]/255; if(m<=0) continue;
+      const q=(yy*docW+xx)*4, t=(y*w+x)*4, da=d[q+3]/255, sa=src[t+3]/255;
+      if(lock){ for(let c=0;c<3;c++) d[q+c]+=(src[t+c]-d[q+c])*m*(sa>0?1:0); continue; }
+      const oa=da+(sa-da)*m; if(oa<=1e-4){ d[q+3]=0; continue; }
+      for(let c=0;c<3;c++) d[q+c]=(d[q+c]*da*(1-m)+src[t+c]*sa*m)/oa; d[q+3]=oa*255; } }
+  growBox(x0,y0,x0+w,y0+h); markRect(x0,y0,w,h);
+}
+// 選取筆
+function selStamp(cx,cy,r,tip,erase){
+  const x0=Math.max(0,Math.floor(cx-r-1)), y0=Math.max(0,Math.floor(cy-r-1)), x1=Math.min(docW-1,Math.ceil(cx+r+1)), y1=Math.min(docH-1,Math.ceil(cy+r+1)), R2=(r+1)*(r+1), S=selMask;
+  for(let y=y0;y<=y1;y++){ const dy=y+.5-cy, dy2=dy*dy; if(dy2>R2) continue;
+    for(let x=x0;x<=x1;x++){ const dx=x+.5-cx, d2=dx*dx+dy2; if(d2>R2) continue; const m=tipMask(tip,Math.sqrt(d2),r,x,y,0); if(m<=0) continue;
+      const i=y*docW+x; S[i]=erase ? S[i]*(1-m) : S[i]+(255-S[i])*m; } }
+  refreshSelOv(true,{ x:x0, y:y0, w:x1-x0+1, h:y1-y0+1 });
+}
+function stampAt(x,y,p){
+  const T=tcfg(), k=T.kind, r=radius(T,p), seed=(Math.random()*4)|0;
+  for(const m of symMats){ const q=m.transformPoint({ x, y });
+    if(k==='paint'){ const a=T.flow*(T.flowP?(.08+.92*p):1); covStamp(q.x,q.y,r,clamp(a,0,1),TIP_ID[T.tip]||0,seed); }
+    else if(k==='mix') mixStamp(curLayer(),q.x,q.y,r,p,T,seed);
+    else if(k==='sel') selStamp(q.x,q.y,r,TIP_ID[T.tip]||0,!!T.erase);
   }
-  for(const m of symMats){
-    const q=m.transformPoint({x,y}); let tip;
-    if(T.kind==='mix'){ const c=mixColor(T,q.x,q.y,r,p); a*=1; sx.globalAlpha=clamp(a*c.a,0,1); tip=tintTip(T.tip,c.r,c.g,c.b); }
-    else { sx.globalAlpha=clamp(a,0,1); tip=getTip(T.tip); }
-    sx.drawImage(tip,q.x-r,q.y-r,r*2,r*2); growBox(q.x-r-2,q.y-r-2,q.x+r+2,q.y+r+2);
-  }
 }
-function stampSel(x,y,p){
-  const T=tcfg(), r=radius(T,p), s=ctxOf(selCv);
-  s.globalCompositeOperation=T.erase?'destination-out':'source-over'; s.globalAlpha=1;
-  for(const m of symMats){ const q=m.transformPoint({x,y}); s.drawImage(getMask(T.tip),q.x-r,q.y-r,r*2,r*2); }
-  s.globalCompositeOperation='source-over';
-}
-const patchCv=mkCanvas(64,64), smallCv=mkCanvas(16,16);
-function stampDirect(prev,cur,p){
-  const T=tcfg(), L=curLayer(), r=radius(T,p), D=Math.ceil(r*2)+2;
-  if(patchCv.width<D){ patchCv.width=patchCv.height=D; patchCv._ctx=null; }
-  const pc=ctxOf(patchCv); pc.globalCompositeOperation='source-over'; pc.globalAlpha=1; pc.clearRect(0,0,D,D);
-  if(T.kind==='smudge') pc.drawImage(L.cv, prev.x-r, prev.y-r, 2*r, 2*r, 0,0,2*r,2*r);
-  else { const sd=Math.max(2,Math.round(2*r/5)); if(smallCv.width<sd){ smallCv.width=smallCv.height=sd; smallCv._ctx=null; }
-    const sc=ctxOf(smallCv); sc.clearRect(0,0,sd,sd); sc.imageSmoothingQuality='high'; sc.drawImage(L.cv, cur.x-r, cur.y-r, 2*r, 2*r, 0,0,sd,sd);
-    pc.imageSmoothingQuality='high'; pc.drawImage(smallCv,0,0,sd,sd,0,0,2*r,2*r); }
-  pc.globalCompositeOperation='destination-in'; pc.drawImage(getMask('soft'),0,0,2*r,2*r);
-  if(hasSel) pc.drawImage(selCv, cur.x-r, cur.y-r, 2*r, 2*r, 0,0,2*r,2*r);
-  L.ctx.globalAlpha=clamp(T.strength*(T.sizeP?.5+.5*p:1),0,1); L.ctx.globalCompositeOperation=L.alphaLock?'source-atop':'source-over';
-  L.ctx.drawImage(patchCv,0,0,2*r,2*r,cur.x-r,cur.y-r,2*r,2*r); L.ctx.globalAlpha=1; L.ctx.globalCompositeOperation='source-over';
-  growBox(cur.x-r-2,cur.y-r-2,cur.x+r+2,cur.y+r+2);
-}
-let direct=null, selStroke=null, selDrawing=false;
 function strokeStart(p){
-  const T=tcfg(), k=T.kind;
+  const T=tcfg(), k=T.kind, L=curLayer();
   st={ buf:[p], last:{...p}, need:0, raw:p, prevStamp:{...p} };
-  if(k==='paint'||k==='mix'){
-    const g=glInit();
-    beginStroke(T.opacity,T.erase,T.tex,T.texS,g);
-    if(g) glBegin(T,curLayer());
-    else if(k==='mix'){ const s=sampleAt(p.x,p.y,radius(T,p.p)), f=hexRgb(fgHex); mixSt={ n:0, P: s ? {...s} : { ...f, a:0 } }; }
-    netPvStart(p,T);
-    stampPaint(p.x,p.y,p.p);
-  } else if(k==='smudge'||k==='blur'){
-    bbox=emptyBox(); direct={ before:curLayer().ctx.getImageData(0,0,docW,docH) };
-    if(k==='blur') stampDirect(p,p,p.p);
-  } else if(k==='sel'){
-    selStroke={ before:snapSel() }; if(!hasSel){ ctxOf(selCv).clearRect(0,0,docW,docH); }
-    hasSel=true; selDrawing=true; stampSel(p.x,p.y,p.p); refreshSelOv(true);
-  }
+  if(k==='paint'){ beginStroke(T.opacity,T.erase,T.tex,T.texS); netPvStart(p,T); stampAt(p.x,p.y,p.p); }
+  else if(k==='mix'){ stroking=true; strokeKind='direct'; bbox=emptyBox(); direct={ before:L.data.slice() };
+    const s=sampleLayer(L,p.x,p.y,radius(T,p.p)), f=hexRgb(fgHex); mixSt={ n:0, P:s?{...s}:{ ...f, a:0 } }; netPvStart(p,T); stampAt(p.x,p.y,p.p); }
+  else if(k==='smudge'||k==='blur'){ stroking=true; strokeKind='direct'; bbox=emptyBox(); direct={ before:L.data.slice() }; if(k==='blur') blurStamp(L,p,radius(T,p.p),p.p,T); }
+  else if(k==='sel'){ selStroke={ before:snapSel() }; ensureSel(); if(!hasSel) selMask.fill(0); hasSel=true; selDrawing=true; stampAt(p.x,p.y,p.p); }
   st.need=stepOf(T,p.p); req();
 }
 function strokeTo(t){
   const T=tcfg(), a=st.last, dx=t.x-a.x, dy=t.y-a.y, d=Math.hypot(dx,dy);
   if(d<1e-3) return;
-  st.dir={ x:dx/d, y:dy/d };
   let tr=0;
   while(d-tr>=st.need){
     tr+=st.need; const f=tr/d, q={ x:a.x+dx*f, y:a.y+dy*f, p:a.p+(t.p-a.p)*f };
-    if(T.kind==='paint'||T.kind==='mix') stampPaint(q.x,q.y,q.p);
-    else if(T.kind==='sel') stampSel(q.x,q.y,q.p);
-    else { stampDirect(st.prevStamp,q,q.p); st.prevStamp=q; }
-    st.need=stepOf(T,q.p);
+    if(T.kind==='smudge') smudgeStamp(curLayer(),st.prevStamp,q,radius(T,q.p),q.p,T);
+    else if(T.kind==='blur') blurStamp(curLayer(),q,radius(T,q.p),q.p,T);
+    else stampAt(q.x,q.y,q.p);
+    st.prevStamp=q; st.need=stepOf(T,q.p);
   }
   st.need-=(d-tr); st.last={...t};
 }
@@ -922,49 +960,50 @@ function strokeMove(p){
   st.raw=p; st.buf.push(p); const N=stabN(); while(st.buf.length>N) st.buf.shift();
   let x=0,y=0,pp=0; for(const q of st.buf){ x+=q.x; y+=q.y; pp+=q.p; } const n=st.buf.length;
   strokeTo({ x:x/n, y:y/n, p:pp/n }); if(NET.pvOut) netPvAdd({ x:x/n, y:y/n });
-  if(tcfg().kind==='sel') refreshSelOv(true);
 }
 function strokeEnd(){
   if(!st) return; strokeTo(st.raw); netPvEnd();
   const k=tcfg().kind; st=null;
-  if(k==='paint'||k==='mix'){ commitStroke(); if(!tcfg().erase) pushRecent(); }
-  else if(k==='smudge'||k==='blur'){ const L=curLayer(), b=intBox();
-    if(b.w>0&&b.h>0) pushHist({ t:'px', L, x:b.x, y:b.y, before:cropImg(direct.before,b), after:L.ctx.getImageData(b.x,b.y,b.w,b.h) });
-    direct=null; markDirty(L); }
+  if(k==='paint'){ commitStroke(undefined,true); if(!tcfg().erase) pushRecent(); }
+  else if(k==='mix'||k==='smudge'||k==='blur'){ const L=curLayer(), b=intBox(); stroking=false; strokeKind=null; belowCache=null;
+    if(b.w>0&&b.h>0) pushHist({ t:'px', L, x:b.x, y:b.y, w:b.w, h:b.h, before:getRectOf(direct.before,b.x,b.y,b.w,b.h), after:getRect(L,b.x,b.y,b.w,b.h) });
+    direct=null; markDirty(L); if(k==='mix') pushRecent(); }
   else if(k==='sel'){ selDrawing=false; refreshSelOv(); pushHist({ t:'sel', before:selStroke.before, after:snapSel() }); selStroke=null; }
   req();
 }
-function cropImg(img,b){
-  const out=new ImageData(b.w,b.h), s=new Uint32Array(img.data.buffer), d=new Uint32Array(out.data.buffer), W=img.width;
-  for(let y=0;y<b.h;y++) d.set(s.subarray((y+b.y)*W+b.x,(y+b.y)*W+b.x+b.w), y*b.w);
-  return out;
-}
 
-// ============ 形狀 ============
+// ============ 形狀（畫在小暫存畫布，轉成覆蓋率）============
 let shp=null;
+const shpCv=mkCanvas(1,1);
 function shapeStart(p){ const T=tcfg(); beginStroke(T.opacity,false); shp={ x0:p.x, y0:p.y }; }
 function shapeMove(p,shift){
-  const T=tcfg(), b=intBox(), c=ctxOf(strokeCv); if(b.w>0) c.clearRect(b.x,b.y,b.w,b.h);
+  const T=tcfg(); clearStrokeBuf(); bbox=emptyBox();
   let { x0, y0 } = shp, x1=p.x, y1=p.y;
   if(shift){ if(T.shape==='line'){ const a=Math.round(Math.atan2(y1-y0,x1-x0)/(Math.PI/4))*(Math.PI/4), d=Math.hypot(x1-x0,y1-y0); x1=x0+Math.cos(a)*d; y1=y0+Math.sin(a)*d; }
     else { const m=Math.max(Math.abs(x1-x0),Math.abs(y1-y0)); x1=x0+Math.sign(x1-x0||1)*m; y1=y0+Math.sign(y1-y0||1)*m; } }
-  const w=T.size;
-  c.globalAlpha=1; c.strokeStyle=fgHex; c.fillStyle=fgHex; c.lineWidth=w; c.lineCap='round'; c.lineJoin='round';
+  const w=T.size, pts=[];
+  for(const m of symMats) for(const [x,y] of [[x0,y0],[x1,y1],[x0,y1],[x1,y0]]){ const q=m.transformPoint({ x, y }); pts.push(q); }
+  const bx=Math.floor(Math.min(...pts.map(q=>q.x))-w-2), by=Math.floor(Math.min(...pts.map(q=>q.y))-w-2), bx1=Math.ceil(Math.max(...pts.map(q=>q.x))+w+2), by1=Math.ceil(Math.max(...pts.map(q=>q.y))+w+2);
+  const r=clipRect(bx,by,bx1-bx,by1-by); if(!r.w||!r.h){ req(); return; }
+  shpCv.width=r.w; shpCv.height=r.h; const c=shpCv.getContext('2d',{ willReadFrequently:true });
+  c.clearRect(0,0,r.w,r.h); c.strokeStyle='#000'; c.fillStyle='#000'; c.lineWidth=w; c.lineCap='round'; c.lineJoin='round';
   for(const m of symMats){
-    c.setTransform(m); c.beginPath();
+    c.setTransform(new DOMMatrix().translateSelf(-r.x,-r.y).multiplySelf(m)); c.beginPath();
     if(T.shape==='line'){ c.moveTo(x0,y0); c.lineTo(x1,y1); c.stroke(); }
     else if(T.shape==='rect'){ c.rect(Math.min(x0,x1),Math.min(y0,y1),Math.abs(x1-x0),Math.abs(y1-y0)); T.filled?c.fill():c.stroke(); }
     else { c.ellipse((x0+x1)/2,(y0+y1)/2,Math.abs(x1-x0)/2||.1,Math.abs(y1-y0)/2||.1,0,0,Math.PI*2); T.filled?c.fill():c.stroke(); }
-    for(const q of [[x0,y0],[x1,y1],[x0,y1],[x1,y0]].map(([x,y])=>m.transformPoint({x,y}))) growBox(q.x-w,q.y-w,q.x+w,q.y+w);
   }
-  c.setTransform(1,0,0,1,0,0); req();
+  c.setTransform(1,0,0,1,0,0);
+  const a=c.getImageData(0,0,r.w,r.h).data;
+  for(let y=0;y<r.h;y++){ const row=(r.y+y)*docW+r.x; for(let x=0;x<r.w;x++){ const v=a[(y*r.w+x)*4+3]; if(v) strokeBuf[row+x]=v/255; } }
+  growBox(r.x,r.y,r.x+r.w,r.y+r.h); markRect(r.x,r.y,r.w,r.h);
 }
 
 // ============ 填色 / 魔術棒 ============
 function floodMask(sx,sy,tol,all){
   sx=Math.floor(sx); sy=Math.floor(sy); if(sx<0||sy<0||sx>=docW||sy>=docH) return null;
-  const src = all ? ctxOf(mergedCanvas()).getImageData(0,0,docW,docH) : curLayer().ctx.getImageData(0,0,docW,docH);
-  const w=docW, h=docH, d=new Uint32Array(src.data.buffer);
+  const src = all ? mergedData() : curLayer().data;
+  const w=docW, h=docH, d=new Uint32Array(src.buffer,src.byteOffset,w*h);
   const t=d[sy*w+sx], tr=t&255, tg=(t>>>8)&255, tb=(t>>>16)&255, ta=t>>>24;
   const match = ta<=tol ? i => (d[i]>>>24)<=tol
     : i => { const c=d[i]; return Math.abs((c&255)-tr)<=tol && Math.abs(((c>>>8)&255)-tg)<=tol && Math.abs(((c>>>16)&255)-tb)<=tol && Math.abs((c>>>24)-ta)<=tol; };
@@ -994,48 +1033,46 @@ function growMask(F,n){
       if((x>0&&c[i-1])||(x<w-1&&c[i+1])||(y>0&&c[i-w])||(y<h-1&&c[i+w])) m[i]=1; }
   }
 }
-function maskImage(F,rgb){
-  const bw=F.x1-F.x0+1, bh=F.y1-F.y0+1, img=new ImageData(bw,bh), d=img.data;
-  for(let y=0;y<bh;y++){ const row=(y+F.y0)*docW+F.x0; for(let x=0;x<bw;x++){ if(!F.mask[row+x]) continue; const k=(y*bw+x)*4; d[k]=rgb.r; d[k+1]=rgb.g; d[k+2]=rgb.b; d[k+3]=255; } }
-  return img;
-}
 function doFill(p){
   const T=TD.fill; if(!curLayer().visible) return toast('目前圖層是隱藏的');
   const F=floodMask(p.x,p.y,T.tol,T.all); if(!F) return;
   if(T.grow) growMask(F,T.grow);
-  beginStroke(T.opacity,false); ctxOf(strokeCv).putImageData(maskImage(F,hexRgb(fgHex)),F.x0,F.y0);
+  beginStroke(T.opacity,false);
+  for(let y=F.y0;y<=F.y1;y++){ const row=y*docW; for(let x=F.x0;x<=F.x1;x++) if(F.mask[row+x]) strokeBuf[row+x]=1; }
   growBox(F.x0,F.y0,F.x1+1,F.y1+1); commitStroke();
 }
 
-// ============ 選取範圍 ============
-function snapSel(){ if(!hasSel) return { has:false }; const c=mkCanvas(docW,docH); ctxOf(c).drawImage(selCv,0,0); return { has:true, cv:c }; }
-function restoreSel(s){ const x=ctxOf(selCv); x.clearRect(0,0,docW,docH); if(s.has) x.drawImage(s.cv,0,0); hasSel=s.has; refreshSelOv(); }
-function refreshSelOv(fast){
-  const o=ctxOf(selOv); o.globalCompositeOperation='source-over'; o.clearRect(0,0,docW,docH);
-  if(!hasSel){ selBox=null; req(); return; }
-  if(!fast){ const d=new Uint32Array(ctxOf(selCv).getImageData(0,0,docW,docH).data.buffer);
-    let x0=docW,y0=docH,x1=-1,y1=-1;
-    for(let y=0;y<docH;y++){ const row=y*docW; for(let x=0;x<docW;x++) if(d[row+x]>>>24){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } }
-    if(x1<0){ hasSel=false; selBox=null; req(); updSelBtns(); return; }
+// ============ 選取範圍（遮罩陣列）============
+function ensureSel(){ if(!selMask) selMask=new Uint8Array(docW*docH); }
+function snapSel(){ return hasSel ? { has:true, m:selMask.slice() } : { has:false }; }
+function restoreSel(s){ if(s.has){ ensureSel(); selMask.set(s.m); hasSel=true; } else hasSel=false; refreshSelOv(); }
+function refreshSelOv(fast,rect){
+  const o=ctxOf(selOv);
+  if(!hasSel){ o.clearRect(0,0,docW,docH); selBox=null; req(); updSelBtns(); return; }
+  if(!ovBuf){ ovBuf=new Uint8ClampedArray(docW*docH*4); ovImg=new ImageData(ovBuf,docW,docH); }
+  const r=rect?clipRect(rect.x,rect.y,rect.w,rect.h):{ x:0, y:0, w:docW, h:docH }, S=selMask;
+  for(let y=r.y;y<r.y+r.h;y++){ let i=y*docW+r.x, p=i*4; for(let x=0;x<r.w;x++,i++,p+=4){ ovBuf[p]=30; ovBuf[p+1]=100; ovBuf[p+2]=255; ovBuf[p+3]=(255-S[i])*.3; } }
+  o.putImageData(ovImg,0,0,r.x,r.y,r.w,r.h);
+  if(!fast){ let x0=docW,y0=docH,x1=-1,y1=-1;
+    for(let y=0;y<docH;y++){ const row=y*docW; for(let x=0;x<docW;x++) if(S[row+x]){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } }
+    if(x1<0){ hasSel=false; selBox=null; o.clearRect(0,0,docW,docH); req(); updSelBtns(); return; }
     selBox={ x:x0, y:y0, w:x1-x0+1, h:y1-y0+1 }; }
-  o.fillStyle='rgba(30,100,255,.28)'; o.fillRect(0,0,docW,docH);
-  o.globalCompositeOperation='destination-out'; o.drawImage(selCv,0,0); o.globalCompositeOperation='source-over';
-  if(selBox){ o.strokeStyle='rgba(30,100,255,.9)'; o.lineWidth=Math.max(1,1/view.zoom); o.setLineDash([6,4]); o.strokeRect(selBox.x+.5,selBox.y+.5,selBox.w-1,selBox.h-1); o.setLineDash([]); }
   req(); updSelBtns();
 }
-function applySel(mode, draw){
-  const before=snapSel(), x=ctxOf(selCv);
-  if(mode==='new' || (!hasSel && mode==='add')) x.clearRect(0,0,docW,docH);
-  if(mode==='sub' && !hasSel){ return; }
-  x.globalCompositeOperation = mode==='sub' ? 'destination-out' : 'source-over'; x.fillStyle='#000';
-  draw(x); x.globalCompositeOperation='source-over';
+// region: { x, y, w, h, m:Uint8Array(w*h) 0..255 }
+function applySel(mode, region){
+  if(mode==='sub' && !hasSel) return;
+  const before=snapSel(); ensureSel(); const S=selMask;
+  if(mode==='new' || (!hasSel && mode==='add')) S.fill(0);
+  const r=clipRect(region.x,region.y,region.w,region.h);
+  for(let y=r.y;y<r.y+r.h;y++){ const ry=(y-region.y)*region.w-region.x; let i=y*docW+r.x;
+    for(let x=r.x;x<r.x+r.w;x++,i++){ const v=region.m?region.m[ry+x]:255; if(!v) continue; S[i] = mode==='sub' ? S[i]*(1-v/255) : Math.max(S[i],v); } }
   hasSel=true; refreshSelOv(); pushHist({ t:'sel', before, after:snapSel() });
 }
-function selectAll(){ applySel('new', x=>x.fillRect(0,0,docW,docH)); }
-function deselect(){ if(!hasSel) return; const before=snapSel(); hasSel=false; ctxOf(selCv).clearRect(0,0,docW,docH); refreshSelOv(); pushHist({ t:'sel', before, after:{ has:false } }); }
-function invertSel(){ const before=snapSel(), x=ctxOf(selCv);
-  if(!hasSel){ x.fillStyle='#000'; x.fillRect(0,0,docW,docH); }
-  else { x.globalCompositeOperation='xor'; x.fillStyle='#000'; x.fillRect(0,0,docW,docH); x.globalCompositeOperation='source-over'; }
+function selectAll(){ applySel('new',{ x:0, y:0, w:docW, h:docH }); }
+function deselect(){ if(!hasSel) return; const before=snapSel(); hasSel=false; refreshSelOv(); pushHist({ t:'sel', before, after:{ has:false } }); }
+function invertSel(){ const before=snapSel(); ensureSel();
+  if(!hasSel) selMask.fill(255); else for(let i=0;i<selMask.length;i++) selMask[i]=255-selMask[i];
   hasSel=true; refreshSelOv(); pushHist({ t:'sel', before, after:snapSel() }); }
 function updSelBtns(){ $('#bDesel').disabled=!hasSel; }
 let selDrag=null;
@@ -1048,54 +1085,62 @@ function drawSelDrag(c){
   c.beginPath(); pts.forEach(([x,y],i)=>{ const s=toScr(x,y); i?c.lineTo(s.x,s.y):c.moveTo(s.x,s.y); }); if(selDrag.kind==='rsel') c.closePath();
   c.strokeStyle='#000'; c.stroke(); c.lineDashOffset=5; c.strokeStyle='#fff'; c.stroke(); c.restore();
 }
+function polygonRegion(pts){
+  const xs=pts.map(q=>q.x), ys=pts.map(q=>q.y), r=clipRect(Math.min(...xs)-1,Math.min(...ys)-1,Math.max(...xs)-Math.min(...xs)+3,Math.max(...ys)-Math.min(...ys)+3);
+  if(!r.w||!r.h) return null;
+  const c=mkCanvas(r.w,r.h), x=c.getContext('2d',{ willReadFrequently:true }); x.fillStyle='#000'; x.beginPath(); pts.forEach((q,i)=>i?x.lineTo(q.x-r.x,q.y-r.y):x.moveTo(q.x-r.x,q.y-r.y)); x.closePath(); x.fill();
+  const a=x.getImageData(0,0,r.w,r.h).data, m=new Uint8Array(r.w*r.h); for(let i=0;i<m.length;i++) m[i]=a[i*4+3];
+  return { ...r, m };
+}
 function finishSelDrag(){
   const s=selDrag; selDrag=null;
   if(s.kind==='rsel'){ const x0=Math.min(s.a.x,s.b.x), y0=Math.min(s.a.y,s.b.y), w=Math.abs(s.b.x-s.a.x), h=Math.abs(s.b.y-s.a.y);
     if(w*view.zoom<3 && h*view.zoom<3){ if(s.mode==='new') deselect(); req(); return; }
-    applySel(s.mode, x=>x.fillRect(Math.round(x0),Math.round(y0),Math.round(w),Math.round(h))); }
+    applySel(s.mode,{ x:Math.round(x0), y:Math.round(y0), w:Math.round(w), h:Math.round(h) }); }
   else { if(s.pts.length<3){ if(s.mode==='new') deselect(); req(); return; }
-    applySel(s.mode, x=>{ x.beginPath(); s.pts.forEach((q,i)=>i?x.lineTo(q.x,q.y):x.moveTo(q.x,q.y)); x.closePath(); x.fill(); }); }
+    const reg=polygonRegion(s.pts); if(reg) applySel(s.mode,reg); }
   req();
 }
 function wandAt(p,mode){
   const T=TD.wand, F=floodMask(p.x,p.y,T.tol,T.all); if(!F){ if(mode==='new') deselect(); return; }
-  const img=maskImage(F,{ r:0, g:0, b:0 }), t=ctxOf(tmpCv); t.clearRect(0,0,docW,docH); t.putImageData(img,F.x0,F.y0);
-  applySel(mode, x=>x.drawImage(tmpCv,0,0));
+  const w=F.x1-F.x0+1, h=F.y1-F.y0+1, m=new Uint8Array(w*h);
+  for(let y=0;y<h;y++){ const row=(F.y0+y)*docW+F.x0; for(let x=0;x<w;x++) if(F.mask[row+x]) m[y*w+x]=255; }
+  applySel(mode,{ x:F.x0, y:F.y0, w, h, m });
 }
+function selFromLayer(){ const L=curLayer(), m=new Uint8Array(docW*docH); for(let i=0;i<m.length;i++) m[i]=L.data[i*4+3]; applySel('new',{ x:0, y:0, w:docW, h:docH, m }); }
 
 // ============ 移動／變形 ============
 let float=null, xfDrag=null;
-function contentBox(L){
-  const d=new Uint32Array(L.ctx.getImageData(0,0,docW,docH).data.buffer); let x0=docW,y0=docH,x1=-1,y1=-1;
-  for(let y=0;y<docH;y++){ const row=y*docW; for(let x=0;x<docW;x++) if(d[row+x]>>>24){ if(x<x0)x0=x; if(x>x1)x1=x; if(y<y0)y0=y; if(y>y1)y1=y; } }
-  return x1<0 ? null : { x:x0, y:y0, w:x1-x0+1, h:y1-y0+1 };
-}
 function startTransform(){
   if(float) return true;
   const L=curLayer(); if(!L.visible){ toast('目前圖層是隱藏的'); return false; }
   const box = hasSel ? selBox : contentBox(L); if(!box){ toast('沒有可移動的內容'); return false; }
-  const before=L.ctx.getImageData(0,0,docW,docH);
-  const fc=mkCanvas(box.w,box.h), x=ctxOf(fc); x.drawImage(L.cv,box.x,box.y,box.w,box.h,0,0,box.w,box.h);
-  if(hasSel){ x.globalCompositeOperation='destination-in'; x.drawImage(selCv,box.x,box.y,box.w,box.h,0,0,box.w,box.h); x.globalCompositeOperation='source-over';
-    L.ctx.globalCompositeOperation='destination-out'; L.ctx.drawImage(selCv,0,0); L.ctx.globalCompositeOperation='source-over'; }
-  else L.ctx.clearRect(box.x,box.y,box.w,box.h);
-  float={ L, before, cv:fc, w:box.w, h:box.h, ox:box.x, oy:box.y, tx:0, ty:0, sx:1, sy:1, rot:0, sel:hasSel?snapSel():null };
+  const before=L.data.slice(), px=getRect(L,box.x,box.y,box.w,box.h), d=L.data;
+  if(hasSel){ for(let y=0;y<box.h;y++) for(let x=0;x<box.w;x++){ const i=(box.y+y)*docW+box.x+x, m=selMask[i]/255, t=(y*box.w+x)*4; px[t+3]*=m; d[i*4+3]*=1-m; } }
+  else for(let y=0;y<box.h;y++) d.fill(0,((box.y+y)*docW+box.x)*4,((box.y+y)*docW+box.x+box.w)*4);
+  markRect(box.x,box.y,box.w,box.h);
+  float={ L, before, cv:rectToCanvas(px,box.w,box.h), w:box.w, h:box.h, ox:box.x, oy:box.y, tx:0, ty:0, sx:1, sy:1, rot:0, sel:hasSel?snapSel():null };
   $('#xfbar').classList.add('show'); req(); return true;
 }
 const floatM = () => { const f=float; return new DOMMatrix().translateSelf(f.ox+f.w/2+f.tx, f.oy+f.h/2+f.ty).rotateSelf(f.rot).scaleSelf(f.sx,f.sy).translateSelf(-f.w/2,-f.h/2); };
-function composeFloat(){
-  const s=ctxOf(scratchCv); s.setTransform(1,0,0,1,0,0); s.clearRect(0,0,docW,docH); s.drawImage(float.L.cv,0,0);
-  s.setTransform(floatM()); s.imageSmoothingQuality='high'; s.drawImage(float.cv,0,0); s.setTransform(1,0,0,1,0,0); return scratchCv;
-}
+function floatBounds(m,w,h){ const ps=[[0,0],[w,0],[w,h],[0,h]].map(([x,y])=>m.transformPoint({ x, y })); const xs=ps.map(p=>p.x), ys=ps.map(p=>p.y);
+  return clipRect(Math.floor(Math.min(...xs))-1,Math.floor(Math.min(...ys))-1,Math.ceil(Math.max(...xs)-Math.min(...xs))+3,Math.ceil(Math.max(...ys)-Math.min(...ys))+3); }
 function commitTransform(){
   if(!float) return; const f=float, L=f.L, m=floatM(); float=null; xfDrag=null; $('#xfbar').classList.remove('show');
-  L.ctx.save(); L.ctx.setTransform(m); L.ctx.imageSmoothingQuality='high'; if(L.alphaLock) L.ctx.globalCompositeOperation='source-over'; L.ctx.drawImage(f.cv,0,0); L.ctx.restore();
-  const ops=[{ t:'px', L, x:0, y:0, before:f.before, after:L.ctx.getImageData(0,0,docW,docH) }];
-  if(f.sel){ const t=ctxOf(tmpCv); t.setTransform(1,0,0,1,0,0); t.clearRect(0,0,docW,docH); t.setTransform(m.multiply(new DOMMatrix().translateSelf(-f.ox,-f.oy))); t.drawImage(f.sel.cv,0,0); t.setTransform(1,0,0,1,0,0);
-    const x=ctxOf(selCv); x.clearRect(0,0,docW,docH); x.drawImage(tmpCv,0,0); refreshSelOv(); ops.push({ t:'sel', before:f.sel, after:snapSel() }); }
-  pushHist(ops.length>1 ? { t:'group', ops } : ops[0],'變形'); markDirty(L); req();
+  const nb=floatBounds(m,f.w,f.h);
+  if(nb.w&&nb.h){ const c=mkCanvas(nb.w,nb.h), x=c.getContext('2d',{ willReadFrequently:true }); x.setTransform(new DOMMatrix().translateSelf(-nb.x,-nb.y).multiplySelf(m)); x.imageSmoothingQuality='high'; x.drawImage(f.cv,0,0);
+    blitInto(L,x.getImageData(0,0,nb.w,nb.h).data,nb.w,nb.h,nb.x,nb.y,'over'); }
+  const u=clipRect(Math.min(f.ox,nb.x),Math.min(f.oy,nb.y),Math.max(f.ox+f.w,nb.x+nb.w)-Math.min(f.ox,nb.x),Math.max(f.oy+f.h,nb.y+nb.h)-Math.min(f.oy,nb.y));
+  const ops=[{ t:'px', L, x:u.x, y:u.y, w:u.w, h:u.h, before:getRectOf(f.before,u.x,u.y,u.w,u.h), after:getRect(L,u.x,u.y,u.w,u.h) }];
+  if(f.sel){ const mc=mkCanvas(docW,docH), mx=mc.getContext('2d',{ willReadFrequently:true }), mi=mx.createImageData(docW,docH);
+    for(let i=0;i<f.sel.m.length;i++) mi.data[i*4+3]=f.sel.m[i];
+    const src=mkCanvas(docW,docH); ctxOf(src).putImageData(mi,0,0);
+    mx.setTransform(m.multiply(new DOMMatrix().translateSelf(-f.ox,-f.oy))); mx.drawImage(src,0,0); mx.setTransform(1,0,0,1,0,0);
+    const a=mx.getImageData(0,0,docW,docH).data; ensureSel(); for(let i=0;i<selMask.length;i++) selMask[i]=a[i*4+3];
+    hasSel=true; refreshSelOv(); ops.push({ t:'sel', before:f.sel, after:snapSel() }); }
+  pushHist(ops.length>1 ? { t:'group', ops } : ops[0],'變形'); markRect(u.x,u.y,u.w,u.h); markDirty(L); req();
 }
-function cancelTransform(){ if(!float) return; float.L.ctx.putImageData(float.before,0,0); float=null; xfDrag=null; $('#xfbar').classList.remove('show'); req(); }
+function cancelTransform(){ if(!float) return; float.L.data.set(float.before); markAll(); float=null; xfDrag=null; $('#xfbar').classList.remove('show'); req(); }
 function handlePts(){
   const m=floatM(), f=float, P=[];
   for(const [hx,hy] of [[-1,-1],[0,-1],[1,-1],[1,0],[1,1],[0,1],[-1,1],[-1,0]]){
@@ -1136,19 +1181,22 @@ $('#xfReset').onclick=()=>{ if(float){ Object.assign(float,{ tx:0, ty:0, sx:1, s
 
 // ============ 剪貼簿 ============
 let clip=null;
+function regionCanvas(L,box,useSel){
+  const px=getRect(L,box.x,box.y,box.w,box.h);
+  if(useSel) for(let y=0;y<box.h;y++) for(let x=0;x<box.w;x++) px[(y*box.w+x)*4+3]*=selMask[(box.y+y)*docW+box.x+x]/255;
+  return rectToCanvas(px,box.w,box.h);
+}
 function copySel(cut){
   if(float) commitTransform();
   const L=curLayer(), box=hasSel?selBox:contentBox(L); if(!box) return toast('沒有可複製的內容');
-  const c=mkCanvas(box.w,box.h), x=ctxOf(c); x.drawImage(L.cv,box.x,box.y,box.w,box.h,0,0,box.w,box.h);
-  if(hasSel){ x.globalCompositeOperation='destination-in'; x.drawImage(selCv,box.x,box.y,box.w,box.h,0,0,box.w,box.h); x.globalCompositeOperation='source-over'; }
-  clip={ cv:c, x:box.x, y:box.y, t:Date.now() };
+  clip={ cv:regionCanvas(L,box,hasSel), x:box.x, y:box.y, t:Date.now() };
   if(cut) eraseSelection(); else toast('已複製');
 }
 function pasteCanvas(c,x,y,name){
   if(netBlock()) return;
-  const L=makeLayer(name||'貼上'); L.ctx.drawImage(c,x,y);
+  const L=makeLayer(name||'貼上'); blitInto(L,readCanvas(c),c.width,c.height,x,y,'copy');
   const idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx },name||'貼上'); markDirty(L);
-  if(hasSel){ hasSel=false; ctxOf(selCv).clearRect(0,0,docW,docH); refreshSelOv(); }
+  if(hasSel){ hasSel=false; refreshSelOv(); }
   setTool('move'); startTransform();
 }
 function pasteInternal(){ if(!clip) return toast('剪貼簿是空的'); pasteCanvas(clip.cv,clip.x,clip.y,'貼上'); }
@@ -1162,13 +1210,17 @@ document.addEventListener('paste', e => {
   const it=[...(e.clipboardData?.items||[])].find(i=>i.type.startsWith('image/'));
   if(it){ e.preventDefault(); pasteImageBlob(it.getAsFile(),'貼上圖片'); } else pasteInternal();
 });
-function fillSelection(){ if(float) commitTransform(); const L=curLayer(); if(!L.visible) return toast('目前圖層是隱藏的');
-  beginStroke(1,false); const c=ctxOf(strokeCv), b=hasSel?selBox:{ x:0,y:0,w:docW,h:docH }; c.fillStyle=fgHex; c.fillRect(b.x,b.y,b.w,b.h); growBox(b.x,b.y,b.x+b.w,b.y+b.h); commitStroke('填滿'); }
-function eraseSelection(){ if(float) commitTransform(); const L=curLayer();
-  beginStroke(1,true); const c=ctxOf(strokeCv), b=hasSel?selBox:{ x:0,y:0,w:docW,h:docH }; c.fillStyle='#000'; c.fillRect(b.x,b.y,b.w,b.h); growBox(b.x,b.y,b.x+b.w,b.y+b.h); commitStroke('清除'); }
+function fillRegionStroke(erase,label){
+  if(float) commitTransform(); const L=curLayer(); if(!erase && !L.visible) return toast('目前圖層是隱藏的');
+  beginStroke(1,erase); const b=hasSel?selBox:{ x:0, y:0, w:docW, h:docH };
+  for(let y=b.y;y<b.y+b.h;y++) strokeBuf.fill(1,y*docW+b.x,y*docW+b.x+b.w);
+  growBox(b.x,b.y,b.x+b.w,b.y+b.h); commitStroke(label);
+}
+const fillSelection = () => fillRegionStroke(false,'填滿');
+const eraseSelection = () => fillRegionStroke(true,'清除');
 
 // ============ 濾鏡 ============
-let filterPrev=null, flt=null, fltLabel='濾鏡';
+let flt=null, fltLabel='濾鏡', fltT=null;
 const FILTERS = {
   hsl:{ title:'色相／飽和度／明度', params:[['h','色相',-180,180,0],['s','飽和度',-100,100,0],['l','明度',-100,100,0]] },
   bc:{ title:'亮度／對比', params:[['b','亮度',-100,100,0],['c','對比',-100,100,0]] },
@@ -1208,33 +1260,34 @@ function boxBlur(img,r){
   for(const c of ch) for(let it=0;it<3;it++){ pass(c,tmp,true); pass(tmp,c,false); }
   for(let i=0;i<len;i++){ const a=ch[3][i]; d[i*4+3]=a; const f=a>0?255/a:0; d[i*4]=ch[0][i]*f; d[i*4+1]=ch[1][i]*f; d[i*4+2]=ch[2][i]*f; }
 }
+
 function filterResult(kind,P){
-  const L=curLayer(); let img;
-  if(hasSel){ const b=selBox; img=runFilter(kind,P,L.ctx.getImageData(b.x,b.y,b.w,b.h)); const t=ctxOf(tmpCv); t.clearRect(0,0,docW,docH); t.putImageData(img,b.x,b.y);
-    t.globalCompositeOperation='destination-in'; t.drawImage(selCv,0,0); t.globalCompositeOperation='source-over';
-    const s=ctxOf(scratchCv); s.clearRect(0,0,docW,docH); s.drawImage(L.cv,0,0); s.globalCompositeOperation='destination-out'; s.drawImage(selCv,0,0); s.globalCompositeOperation='source-over'; s.drawImage(tmpCv,0,0); }
-  else { img=runFilter(kind,P,new ImageData(new Uint8ClampedArray(flt&&flt.src?flt.src.data:L.ctx.getImageData(0,0,docW,docH).data),docW,docH)); const s=ctxOf(scratchCv); s.clearRect(0,0,docW,docH); s.putImageData(img,0,0); }
-  return scratchCv;
+  const L=curLayer(), src=(flt&&flt.src)||L.data, b=hasSel?selBox:{ x:0, y:0, w:docW, h:docH };
+  const img=new ImageData(getRectOf(src,b.x,b.y,b.w,b.h),b.w,b.h); runFilter(kind,P,img);
+  const out=new Uint8ClampedArray(src), f=img.data;
+  for(let y=0;y<b.h;y++) for(let x=0;x<b.w;x++){ const i=(b.y+y)*docW+b.x+x, p=i*4, q=(y*b.w+x)*4;
+    if(!hasSel){ out[p]=f[q]; out[p+1]=f[q+1]; out[p+2]=f[q+2]; out[p+3]=f[q+3]; continue; }
+    const m=selMask[i]/255; if(!m) continue; for(let c=0;c<4;c++) out[p+c]=src[p+c]+(f[q+c]-src[p+c])*m; }
+  return { out, b };
 }
-function applyFilterCanvas(){
-  const L=curLayer(), before=L.ctx.getImageData(0,0,docW,docH);
-  L.ctx.clearRect(0,0,docW,docH); L.ctx.drawImage(scratchCv,0,0);
-  pushHist({ t:'px', L, x:0, y:0, before, after:L.ctx.getImageData(0,0,docW,docH) },fltLabel); markDirty(L); filterPrev=null; req();
+function applyFilterResult(res){
+  const L=curLayer(), b=res.b, before=getRect(L,b.x,b.y,b.w,b.h);
+  L.data.set(res.out); filterBuf=null;
+  pushHist({ t:'px', L, x:b.x, y:b.y, w:b.w, h:b.h, before, after:getRect(L,b.x,b.y,b.w,b.h) },fltLabel); markAll(); markDirty(L);
 }
 function instantFilter(kind){
   fltLabel=({ fliph:'水平翻轉', flipv:'垂直翻轉', invert:'反轉顏色', gray:'灰階', white2a:'白色轉透明', black2a:'黑色轉透明' })[kind]||'濾鏡';
   if(float) commitTransform(); if(!curLayer().visible) return toast('目前圖層是隱藏的');
-  if(kind==='fliph'||kind==='flipv'){ const L=curLayer(), s=ctxOf(scratchCv), b=hasSel?selBox:{ x:0,y:0,w:docW,h:docH };
-    const t=ctxOf(tmpCv); t.clearRect(0,0,docW,docH); t.drawImage(L.cv,0,0); if(hasSel){ t.globalCompositeOperation='destination-in'; t.drawImage(selCv,0,0); t.globalCompositeOperation='source-over'; }
-    s.clearRect(0,0,docW,docH); s.drawImage(L.cv,0,0); if(hasSel){ s.globalCompositeOperation='destination-out'; s.drawImage(selCv,0,0); s.globalCompositeOperation='source-over'; } else s.clearRect(0,0,docW,docH);
-    s.save(); const cx=b.x+b.w/2, cy=b.y+b.h/2; s.translate(cx,cy); s.scale(kind==='fliph'?-1:1, kind==='flipv'?-1:1); s.translate(-cx,-cy); s.drawImage(tmpCv,0,0); s.restore();
-    return applyFilterCanvas(); }
-  flt=null; filterResult(kind,{}); applyFilterCanvas();
+  if(kind==='fliph'||kind==='flipv'){ const L=curLayer(), b=hasSel?selBox:{ x:0, y:0, w:docW, h:docH }, src=getRect(L,b.x,b.y,b.w,b.h), out=new Uint8ClampedArray(L.data);
+    for(let y=0;y<b.h;y++) for(let x=0;x<b.w;x++){ const sx=kind==='fliph'?b.w-1-x:x, sy=kind==='flipv'?b.h-1-y:y, s=(sy*b.w+sx)*4, i=(b.y+y)*docW+b.x+x, p=i*4;
+      const m=hasSel?Math.min(selMask[i],selMask[(b.y+sy)*docW+b.x+sx])/255:1;
+      for(let c=0;c<4;c++) out[p+c]=out[p+c]+(src[s+c]-out[p+c])*m; }
+    return applyFilterResult({ out, b }); }
+  flt=null; applyFilterResult(filterResult(kind,{}));
 }
-let fltT=null;
 function openFilter(kind){
   if(float) commitTransform(); const L=curLayer(); if(!L.visible) return toast('目前圖層是隱藏的');
-  const F=FILTERS[kind]; fltLabel=F.title; flt={ kind, P:{}, src: hasSel ? null : L.ctx.getImageData(0,0,docW,docH) };
+  const F=FILTERS[kind]; fltLabel=F.title; flt={ kind, P:{}, src:L.data.slice() };
   $('#fltTitle').textContent=F.title; const body=$('#fltBody'); body.innerHTML='';
   for(const [k,label,mn,mx,def] of F.params){ flt.P[k]=def;
     const r=document.createElement('div'); r.className='op'; r.innerHTML=`<span>${label}</span><input type="range" min="${mn}" max="${mx}" value="${def}"><span>${def}</span>`;
@@ -1242,13 +1295,13 @@ function openFilter(kind){
     body.appendChild(r); }
   fltPreview(); $('#fltDlg').show();
 }
-function fltPreview(){ if(!flt) return; filterPrev=filterResult(flt.kind,flt.P); req(); }
-$('#fltOk').onclick=()=>{ clearTimeout(fltT); if(flt){ filterResult(flt.kind,flt.P); applyFilterCanvas(); } flt=null; $('#fltDlg').close(); };
-$('#fltNo').onclick=()=>{ flt=null; filterPrev=null; req(); $('#fltDlg').close(); };
-$('#fltDlg').addEventListener('cancel', ()=>{ flt=null; filterPrev=null; req(); });
+function fltPreview(){ if(!flt) return; filterBuf=filterResult(flt.kind,flt.P).out; markAll(); }
+$('#fltOk').onclick=()=>{ clearTimeout(fltT); if(flt){ const res=filterResult(flt.kind,flt.P); applyFilterResult(res); } flt=null; $('#fltDlg').close(); };
+$('#fltNo').onclick=()=>{ flt=null; filterBuf=null; markAll(); $('#fltDlg').close(); };
+$('#fltDlg').addEventListener('cancel', ()=>{ flt=null; filterBuf=null; markAll(); });
 
 // ============ 歷史 ============
-const opBytes = o => o.t==='px' ? o.before.data.length*2 : o.t==='group' ? o.ops.reduce((a,x)=>a+opBytes(x),0) : o.t==='del' ? docW*docH*4 : o.t==='sel' ? docW*docH*4*((o.before.has?1:0)+(o.after.has?1:0)) : 0;
+const opBytes = o => o.t==='px' ? o.before.length*2 : o.t==='group' ? o.ops.reduce((a,x)=>a+opBytes(x),0) : o.t==='del' ? docW*docH*4 : o.t==='sel' ? docW*docH*((o.before.has?1:0)+(o.after.has?1:0)) : 0;
 function clearHist(){ undoStack.length=0; redoStack.length=0; histBytes=0; updHist(); renderHistorySoon(); }
 function pushHist(op,label){
   op.label = label || op.label || ({ px:(TD[tool]&&TD[tool].name)||'繪製', sel:'選取範圍', add:'新增圖層', del:'刪除圖層', move:'移動圖層', group:'合併' })[op.t];
@@ -1258,12 +1311,12 @@ function pushHist(op,label){
   updHist(); renderHistorySoon(); netOp(op);
 }
 function revert(o){ switch(o.t){
-  case 'px': o.L.ctx.putImageData(o.before,o.x,o.y); markDirty(o.L); break;
+  case 'px': putRect(o.L,o.x,o.y,o.w,o.h,o.before); markDirty(o.L); break;
   case 'add': removeLayer(o.L); break; case 'del': insertLayer(o.L,o.idx); break;
   case 'move': moveLayerTo(o.L,o.from); break; case 'sel': restoreSel(o.before); break;
   case 'group': for(let i=o.ops.length-1;i>=0;i--) revert(o.ops[i]); break; } }
 function reapply(o){ switch(o.t){
-  case 'px': o.L.ctx.putImageData(o.after,o.x,o.y); markDirty(o.L); break;
+  case 'px': putRect(o.L,o.x,o.y,o.w,o.h,o.after); markDirty(o.L); break;
   case 'add': insertLayer(o.L,o.idx); break; case 'del': removeLayer(o.L); break;
   case 'move': moveLayerTo(o.L,o.to); break; case 'sel': restoreSel(o.after); break;
   case 'group': for(const x of o.ops) reapply(x); break; } }
@@ -1273,45 +1326,47 @@ function afterHist(){ renderLayers(); updHist(); req(); navDirty(); scheduleSave
 function updHist(){ $('#bUndo').disabled=!undoStack.length&&!float; $('#bRedo').disabled=!redoStack.length; statusUI(); }
 
 // ============ 圖層操作 ============
-function insertLayer(L,idx){ layers.splice(idx,0,L); active=idx; renderLayers(); req(); navDirty(); scheduleSave(); }
-function removeLayer(L){ const i=layers.indexOf(L); if(i<0) return; layers.splice(i,1); active=clamp(active>=i?active-1:active,0,layers.length-1); renderLayers(); req(); navDirty(); scheduleSave(); }
-function moveLayerTo(L,to){ const i=layers.indexOf(L); layers.splice(i,1); layers.splice(to,0,L); active=to; renderLayers(); req(); navDirty(); scheduleSave(); }
+function insertLayer(L,idx){ layers.splice(idx,0,L); active=idx; markAll(); renderLayers(); navDirty(); scheduleSave(); }
+function removeLayer(L){ const i=layers.indexOf(L); if(i<0) return; layers.splice(i,1); active=clamp(active>=i?active-1:active,0,layers.length-1); markAll(); renderLayers(); navDirty(); scheduleSave(); }
+function moveLayerTo(L,to){ const i=layers.indexOf(L); layers.splice(i,1); layers.splice(to,0,L); active=to; markAll(); renderLayers(); navDirty(); scheduleSave(); }
 function preOp(){ if(float) commitTransform(); }
 function addLayer(){ if(netBlock()) return; preOp(); const L=makeLayer('圖層'+(++layerCounter)), idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx }); markDirty(L); }
-function dupLayer(){ if(netBlock()) return; preOp(); const S=curLayer(), L=makeLayer(S.name+' 拷貝'); L.ctx.drawImage(S.cv,0,0); Object.assign(L,{ opacity:S.opacity, blend:S.blend, alphaLock:S.alphaLock, clip:S.clip });
+function dupLayer(){ if(netBlock()) return; preOp(); const S=curLayer(), L=makeLayer(S.name+' 拷貝'); L.data.set(S.data); Object.assign(L,{ opacity:S.opacity, blend:S.blend, alphaLock:S.alphaLock, clip:S.clip });
   const idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx }); markDirty(L); }
 function delLayer(){ if(netBlock()) return; preOp(); if(layers.length<=1) return toast('至少要保留一個圖層'); const L=curLayer(), idx=active; pushHist({ t:'del', L, idx }); removeLayer(L); }
 function moveLayer(dir){ if(netBlock()) return; preOp(); const from=active, to=active+dir; if(to<0||to>=layers.length) return; const L=curLayer(); moveLayerTo(L,to); pushHist({ t:'move', L, from, to }); }
 function mergeDown(){
   if(netBlock()) return;
   preOp(); if(active===0) return toast('最下層無法向下合併');
-  const up=curLayer(), low=layers[active-1], idx=active, before=low.ctx.getImageData(0,0,docW,docH);
-  if(up.visible){ let src=up.cv;
-    if(up.clip){ const t=ctxOf(tmpCv); t.clearRect(0,0,docW,docH); t.drawImage(up.cv,0,0); t.globalCompositeOperation='destination-in'; t.drawImage(low.cv,0,0); t.globalCompositeOperation='source-over'; src=tmpCv; }
-    low.ctx.globalAlpha=up.opacity; low.ctx.globalCompositeOperation=low.alphaLock||up.clip?'source-atop':up.blend;
-    if(up.clip && up.blend!=='source-over'){ low.ctx.globalCompositeOperation=up.blend; }
-    low.ctx.drawImage(src,0,0); low.ctx.globalAlpha=1; low.ctx.globalCompositeOperation='source-over'; }
-  pushHist({ t:'group', ops:[{ t:'px', L:low, x:0, y:0, before, after:low.ctx.getImageData(0,0,docW,docH) },{ t:'del', L:up, idx }] },'向下合併');
+  const up=curLayer(), low=layers[active-1], idx=active, before=low.data.slice();
+  if(up.visible){ const merged=mergedData([{ data:low.data, visible:true, opacity:1, blend:'source-over', clip:false }, { data:up.data, visible:true, opacity:up.opacity, blend:up.blend, clip:up.clip }]);
+    if(low.alphaLock) for(let i=3;i<merged.length;i+=4) merged[i]=low.data[i];
+    low.data.set(merged); }
+  pushHist({ t:'group', ops:[{ t:'px', L:low, x:0, y:0, w:docW, h:docH, before, after:low.data.slice() },{ t:'del', L:up, idx }] },'向下合併');
   removeLayer(up); markDirty(low);
 }
 function mergeVisible(){
   if(netBlock()) return;
   preOp(); const vis=layers.filter(L=>L.visible); if(vis.length<2) return toast('可見圖層不足兩個');
-  const m=mergedCanvas(), L=makeLayer('合併圖層'); L.ctx.drawImage(m,0,0);
+  const L=makeLayer('合併圖層'); L.data.set(mergedData());
   const ops=[]; for(let i=layers.length-1;i>=0;i--) if(layers[i].visible){ ops.push({ t:'del', L:layers[i], idx:i }); }
   ops.forEach(o=>{ layers.splice(o.idx,1); }); const idx=layers.length; layers.push(L); active=idx; ops.push({ t:'add', L, idx });
-  pushHist({ t:'group', ops },'合併可見圖層'); renderLayers(); markDirty(L); req(); navDirty(); scheduleSave();
+  pushHist({ t:'group', ops },'合併可見圖層'); markAll(); renderLayers(); markDirty(L); navDirty(); scheduleSave();
 }
 function clearLayer(){ eraseSelection(); }
 let thumbQ=new Set(), thumbT=null, navT=null, navCache=null;
 function markDirty(L){ L.dirty=true; thumbQ.add(L); if(!thumbT) thumbT=setTimeout(flushThumbs,300); navDirty(); scheduleSave(); }
-function flushThumbs(){ thumbT=null; for(const L of thumbQ){ const x=ctxOf(L.thumb); x.clearRect(0,0,L.thumb.width,L.thumb.height); x.drawImage(L.cv,0,0,L.thumb.width,L.thumb.height); } thumbQ.clear(); }
+function flushThumbs(){ thumbT=null;
+  for(const L of thumbQ){ const tw=L.thumb.width, th=L.thumb.height, x=ctxOf(L.thumb), img=x.createImageData(tw,th), o=img.data, d=L.data;
+    for(let y=0;y<th;y++){ const sy=Math.min(docH-1,Math.floor((y+.5)*docH/th)); for(let xx=0;xx<tw;xx++){ const sx=Math.min(docW-1,Math.floor((xx+.5)*docW/tw)), s=(sy*docW+sx)*4, t=(y*tw+xx)*4; o[t]=d[s]; o[t+1]=d[s+1]; o[t+2]=d[s+2]; o[t+3]=d[s+3]; } }
+    x.putImageData(img,0,0); }
+  thumbQ.clear(); }
 function renderLayers(){
   const box=$('#llist'); box.innerHTML='';
   for(let i=layers.length-1;i>=0;i--){
     const L=layers[i], row=document.createElement('div'); row.className='ly'+(i===active?' act':'')+(L.clip&&i>0?' clip':'');
     const eye=document.createElement('button'); eye.className='eye'+(L.visible?'':' off'); eye.innerHTML=svg(L.visible?'eye':'eyeoff'); eye.title='顯示／隱藏';
-    eye.onclick=e=>{ e.stopPropagation(); L.visible=!L.visible; renderLayers(); req(); navDirty(); scheduleSave(); };
+    eye.onclick=e=>{ e.stopPropagation(); L.visible=!L.visible; markAll(); renderLayers(); navDirty(); scheduleSave(); };
     const bar=document.createElement('span'); bar.className='clipbar';
     const meta=document.createElement('div'); meta.className='meta';
     const nm=document.createElement('span'); nm.className='nm'; nm.textContent=L.name;
@@ -1328,11 +1383,11 @@ function renderLayers(){
 }
 $('#lBlend').innerHTML=BLENDS.map(([v,n])=>`<option value="${v}">${n}</option>`).join('');
 $('#lName').oninput=e=>{ curLayer().name=e.target.value||'未命名'; clearTimeout(window._lnT); const LL=curLayer(); window._lnT=setTimeout(()=>netLayerProp(LL),500); const r=$('#llist .act .nm'); if(r) r.textContent=curLayer().name; scheduleSave(); };
-$('#lOp').oninput=e=>{ curLayer().opacity=e.target.value/100; $('#lOpV').textContent=e.target.value+'%'; req(); };
+$('#lOp').oninput=e=>{ curLayer().opacity=e.target.value/100; $('#lOpV').textContent=e.target.value+'%'; markAll(); };
 $('#lOp').onchange=()=>{ netLayerProp(curLayer()); renderLayers(); navDirty(); scheduleSave(); };
-$('#lBlend').onchange=e=>{ curLayer().blend=e.target.value; netLayerProp(curLayer()); renderLayers(); req(); navDirty(); scheduleSave(); };
+$('#lBlend').onchange=e=>{ curLayer().blend=e.target.value; netLayerProp(curLayer()); markAll(); renderLayers(); navDirty(); scheduleSave(); };
 $('#lLock').onchange=e=>{ curLayer().alphaLock=e.target.checked; renderLayers(); scheduleSave(); };
-$('#lClip').onchange=e=>{ curLayer().clip=e.target.checked; netLayerProp(curLayer()); renderLayers(); req(); navDirty(); scheduleSave(); };
+$('#lClip').onchange=e=>{ curLayer().clip=e.target.checked; netLayerProp(curLayer()); markAll(); renderLayers(); navDirty(); scheduleSave(); };
 $('#lAdd').onclick=addLayer; $('#lDup').onclick=dupLayer; $('#lDel').onclick=delLayer;
 $('#lUp').onclick=()=>moveLayer(1); $('#lDown').onclick=()=>moveLayer(-1);
 $('#lMerge').onclick=mergeDown; $('#lClear').onclick=clearLayer;
@@ -1343,9 +1398,10 @@ const navC=$('#nav'), navX=navC.getContext('2d');
 function navDirty(){ clearTimeout(navT); navT=setTimeout(drawNavCache,350); }
 function navSize(){ const W=navC.width, H=Math.round(W*Math.min(1.2,docH/docW)); if(navC.height!==H) navC.height=H; const s=Math.min(W/docW,H/docH); return { s, ox:(W-docW*s)/2, oy:(H-docH*s)/2 }; }
 function drawNavCache(){
+  if(!compCv) return; flushDirty();
   const { s } = navSize(); if(!navCache) navCache=mkCanvas(1,1);
   navCache.width=Math.max(1,Math.round(docW*s)); navCache.height=Math.max(1,Math.round(docH*s)); navCache._ctx=null;
-  const x=ctxOf(navCache); x.fillStyle='#fff'; x.fillRect(0,0,navCache.width,navCache.height); x.setTransform(s,0,0,s,0,0); x.imageSmoothingQuality='high'; drawLayers(x,false); x.setTransform(1,0,0,1,0,0);
+  const x=ctxOf(navCache); x.imageSmoothingQuality='high'; x.drawImage(compCv,0,0,navCache.width,navCache.height);
   navView();
 }
 function navView(){
@@ -1491,7 +1547,7 @@ function pointerEnd(e){
   if(e.pointerId!==pid) return;
   switch(mode){
     case 'stroke': strokeEnd(); break;
-    case 'shape': commitStroke(); pushRecent(); break;
+    case 'shape': commitStroke(undefined,true); pushRecent(); break;
     case 'seldrag': finishSelDrag(); break;
     case 'xf': xfDrag=null; break;
     case 'zoomdrag': if(!zoomSt.moved && zoomSt.click){ const l=local(e); setZoom(view.zoom*(e.altKey||altDown?1/1.5:1.5),l.x,l.y); } break;
@@ -1506,9 +1562,9 @@ cv.addEventListener('pointerleave', e => { if(e.pointerType!=='touch'){ cursor.s
 function startPan(e,l){ mode='pan'; pid=e.pointerId; panSt={ x:l.x, y:l.y, cx:view.cx, cy:view.cy }; cv.className='c-grabbing'; }
 function startRot(e,l){ mode='rot'; pid=e.pointerId; const c={ x:sw/2, y:sh/2 }; rotSt={ c, r0:view.rot, a0:Math.atan2(l.y-c.y,l.x-c.x)*180/Math.PI }; }
 function startZoomDrag(e,l,click){ mode='zoomdrag'; pid=e.pointerId; zoomSt={ x:l.x, y:l.y, z0:view.zoom, moved:false, click }; }
-function startPick(e){ mode='pick'; pid=e.pointerId; pickSrc=mergedCanvas(); pickAt(docP(e)); }
+function startPick(e){ mode='pick'; pid=e.pointerId; pickAt(docP(e)); }
 function pickAt(p){ const x=Math.floor(p.x), y=Math.floor(p.y); if(x<0||y<0||x>=docW||y>=docH) return;
-  const d=ctxOf(pickSrc||mergedCanvas()).getImageData(x,y,1,1).data; if(d[3]===0) return; setFgHex(rgbHex(d[0],d[1],d[2])); }
+  const d=new Uint8ClampedArray(4); compositeArea(x,y,1,1,d,1,0,0,false,false,layers); if(d[3]===0) return; setFgHex(rgbHex(d[0],d[1],d[2])); }
 function startGesture(){
   if(mode==='stroke' && ptype==='touch'){ cancelStroke(); }
   else if(mode==='shape' && ptype==='touch'){ cancelStroke(); }
@@ -1609,7 +1665,6 @@ function openMenu(name,anchor){
 }
 function closeMenus(){ openName=null; drop.classList.remove('show'); $$('#menu .mb').forEach(b=>b.classList.remove('open')); }
 document.addEventListener('pointerdown', e => { if(openName && !drop.contains(e.target) && !e.target.closest('#menu') && !e.target.closest('#lFx') && !e.target.closest('#bPanel')) closeMenus(); });
-function selFromLayer(){ const L=curLayer(); applySel('new', x=>x.drawImage(L.cv,0,0)); }
 
 // ============ 檔案 ============
 const PRESETS=[['平板 4:3',2048,1536],['16:10',2560,1600],['1080p',1920,1080],['2K 正方',2048,2048],['手機直式',1440,2560],['A4 300dpi',2480,3508],['A5 300dpi',1748,2480],['IG 4:5',2160,2700],['頭像',1000,1000]];
@@ -1629,21 +1684,21 @@ async function saveBlob(blob,name){
 }
 function exportPNG(layerOnly){
   if(float) commitTransform();
-  const c = layerOnly ? curLayer().cv : mergedCanvas();
+  const c = layerOnly ? layerToCanvas(curLayer()) : mergedCanvas();
   c.toBlob(b=>{ expBlob=b; expName=`天才小畫家-${stamp()}${layerOnly?'-'+curLayer().name:''}.png`;
     $('#expTitle').textContent=layerOnly?'匯出目前圖層':'匯出 PNG'; $('#expImg').src=URL.createObjectURL(b);
     $('#expHint').textContent=`${docW}×${docH}，${(b.size/1048576).toFixed(1)} MB。手機可長按圖片儲存；隱藏背景圖層可匯出透明底。`;
     $('#expDlg').showModal(); },'image/png');
 }
 $('#expSave').onclick=()=>{ if(expBlob) saveBlob(expBlob,expName); };
-const APP_VER='1.1.0';
+const APP_VER='2.0.0';
 const inFrame = (()=>{ try{ return window.self!==window.top; }catch{ return true; } })();
 const canFS = !inFrame && 'showSaveFilePicker' in window;
 let projHandle=null, projName='';
 const TCP_TYPES=[{ description:'天才小畫家專案 / PSD', accept:{ 'application/x-tiancai':['.tcp'], 'image/vnd.adobe.photoshop':['.psd'] } }];
 function setProjName(n){ projName=n||''; document.title=(projName?projName.replace(/\.tcp$/,'')+' – ':'')+'天才小畫家'; }
 async function buildProjectBlob(){
-  const L2=[]; for(const L of layers){ const b=await new Promise(r=>L.cv.toBlob(r,'image/png')); L2.push({ name:L.name, visible:L.visible, opacity:L.opacity, blend:L.blend, alphaLock:L.alphaLock, clip:L.clip, png:await blobToDataURL(b) }); }
+  const L2=[]; for(const L of layers){ const b=await new Promise(r=>layerToCanvas(L).toBlob(r,'image/png')); L2.push({ name:L.name, visible:L.visible, opacity:L.opacity, blend:L.blend, alphaLock:L.alphaLock, clip:L.clip, png:await blobToDataURL(b) }); }
   return new Blob([JSON.stringify({ format:'tiancai', v:1, app:APP_VER, w:docW, h:docH, active, layers:L2 })],{ type:'application/json' });
 }
 async function saveProject(saveAs){
@@ -1788,7 +1843,7 @@ async function exportPSD(){
   // 圖層紀錄
   const recs=[], chans=[];
   for(let li=0;li<layers.length;li++){
-    const L=layers[li], px=L.ctx.getImageData(0,0,W,H).data;
+    const L=layers[li], px=L.data;
     const nameAscii=('Layer '+(li+1)).slice(0,31);
     const pl=1+nameAscii.length, plPad=Math.ceil(pl/4)*4;
     const uni=[...L.name].slice(0,250).join(''), uniLen=4+uni.length*2, uniPad=Math.ceil(uniLen/4)*4;
@@ -1814,7 +1869,7 @@ async function exportPSD(){
   const lm=buf(4+4+2); lm.v.setUint32(0,4+infoLen+4); lm.v.setUint32(4,infoLen); lm.v.setInt16(8,layers.length);
   parts.push(lm.u, ...recs, ...chans); if(infoPad) parts.push(new Uint8Array(1)); parts.push(new Uint8Array(4));
   // 合併影像
-  const m=ctxOf(mergedCanvas()).getImageData(0,0,W,H).data; parts.push(new Uint8Array([0,1]));
+  const m=mergedData(); parts.push(new Uint8Array([0,1]));
   const mp=[0,1,2,3].map(ci=>packChannel(m,ci,W,H)); for(const pk of mp) parts.push(be16(pk.counts)); for(const pk of mp) parts.push(pk.data);
   saveBlob(new Blob(parts,{ type:'image/vnd.adobe.photoshop' }), `${(projName||'天才小畫家-'+stamp()).replace(/\.tcp$/,'')}.psd`);
 }
@@ -1862,7 +1917,7 @@ async function idbGet(k){ const db=await idb(); return new Promise((res,rej)=>{ 
 function scheduleSave(){ if(!loaded||NET.online) return; clearTimeout(saveT); saveT=setTimeout(saveNow,2500); $('#stSave').textContent='● 未儲存'; }
 async function saveNow(){
   if(saving||mode||float){ scheduleSave(); return; } saving=true;
-  try{ for(const L of layers) if(L.dirty||!L.blob){ L.dirty=false; L.blob=await new Promise(r=>L.cv.toBlob(r,'image/png')); }
+  try{ for(const L of layers) if(L.dirty||!L.blob){ L.dirty=false; L.blob=await new Promise(r=>layerToCanvas(L).toBlob(r,'image/png')); }
     await idbSet('doc',{ v:1, w:docW, h:docH, active, counter:layerCounter, layers:layers.map(L=>({ name:L.name, visible:L.visible, opacity:L.opacity, blend:L.blend, alphaLock:L.alphaLock, clip:L.clip, blob:L.blob })) });
     $('#stSave').textContent='已自動儲存 '+new Date().toTimeString().slice(0,5); }
   catch{ $('#stSave').textContent='無法自動儲存'; }
@@ -1872,7 +1927,7 @@ async function loadDocData(d){
   if(float) cancelTransform();
   docW=d.w; docH=d.h; makeBuffers(); layers=[];
   for(const s of d.layers){ const L=makeLayer(s.name); Object.assign(L,{ visible:s.visible!==false, opacity:s.opacity??1, blend:s.blend||'source-over', alphaLock:!!s.alphaLock, clip:!!s.clip });
-    if(s.blob){ const b=await createImageBitmap(s.blob); L.ctx.drawImage(b,0,0); } if(s.img) L.ctx.putImageData(s.img,s.x|0,s.y|0); L.blob=null; L.dirty=true; layers.push(L); thumbQ.add(L); }
+    if(s.blob){ const b=await createImageBitmap(s.blob), c=mkCanvas(docW,docH); ctxOf(c).drawImage(b,0,0); L.data.set(readCanvas(c)); } if(s.img) blitInto(L,s.img.data,s.img.width,s.img.height,s.x|0,s.y|0,'copy'); L.blob=null; L.dirty=true; layers.push(L); thumbQ.add(L); }
   active=clamp(d.active|0,0,layers.length-1); layerCounter=d.counter||layers.length;
   flushThumbs(); fitView(); renderLayers(); updSym(); navDirty(); scheduleSave();
 }
@@ -1897,11 +1952,10 @@ function statusUI(){
   $('#stHist').textContent=`歷史 ${undoStack.length} 步 · ${(histBytes/1048576).toFixed(0)} MB`;
 }
 function togglePanel(){ if(isMobile()) document.body.classList.toggle('panel'); else { document.body.classList.toggle('focus'); toast(document.body.classList.contains('focus')?'專注模式（Tab 還原）':'面板已還原'); } setTimeout(resizeView,0); }
-function openSettings(){ $('#sGpu').checked=SET.gpu; $('#sGpuSt').textContent=GL.failed?'（此裝置不支援，使用一般模式）':GL.ok?'（運作中）':''; $('#sFinger').value=SET.finger; $('#sCurve').value=Math.round(SET.curve*100); $('#sCurveV').textContent=SET.curve.toFixed(2);
+function openSettings(){ $('#sFinger').value=SET.finger; $('#sCurve').value=Math.round(SET.curve*100); $('#sCurveV').textContent=SET.curve.toFixed(2);
   $('#sMinP').value=Math.round(SET.minP*100); $('#sMinPV').textContent=Math.round(SET.minP*100)+'%'; $('#setDlg').showModal(); }
 $('#sFinger').onchange=e=>{ SET.finger=e.target.value; saveCfg(); };
 $('#sCurve').oninput=e=>{ SET.curve=e.target.value/100; $('#sCurveV').textContent=SET.curve.toFixed(2); saveCfg(); };
-$('#sGpu').onchange=e=>{ SET.gpu=e.target.checked; if(!SET.gpu){ GL.ok=false; } saveCfg(); };
 $('#sMinP').oninput=e=>{ SET.minP=e.target.value/100; $('#sMinPV').textContent=e.target.value+'%'; saveCfg(); };
 const KEYS=[['空白鍵＋拖曳','移動畫布'],['Alt＋空白鍵＋拖曳','旋轉畫布'],['Ctrl＋空白鍵＋拖曳','縮放'],['右鍵（或筆的側鍵）','快捷輪盤：按住滑到工具再放開，或點一下再選'],['Alt（按住）','暫時滴管'],['滾輪 / Alt＋滾輪','縮放 / 旋轉'],
   ['Delete / End / Home','向左轉 / 向右轉 / 歸零'],['F','左右翻轉檢視'],['0 / 1 / + / -','符合視窗 / 100% / 放大 / 縮小'],['[ ]','筆刷尺寸'],['X / D','交換前後景色 / 重設黑白'],
@@ -2274,7 +2328,7 @@ async function netSendPixels(L,x,y,w,h,to,full){
   const nid=nidOf(L);
   if(full){ const b=contentBox(L); if(!b){ const m={ t:'px', nid, full:1, empty:1 }; to?nto(to,m):nsend(m); return; } x=b.x; y=b.y; w=b.w; h=b.h; }
   if(w<=0||h<=0) return;
-  const c=mkCanvas(w,h); ctxOf(c).drawImage(L.cv,x,y,w,h,0,0,w,h);
+  const c=rectToCanvas(getRect(L,x,y,w,h),w,h);
   const blob=await new Promise(r=>c.toBlob(r,'image/png')); const d=await blobB64(blob);
   const pid=myNetId+'_'+(++pxSeq), n=Math.max(1,Math.ceil(d.length/NET_CHUNK));
   for(let i=0;i<n;i++){ const m={ t:'px', nid, pid, x, y, w, h, i, n, full:full?1:0, d:d.slice(i*NET_CHUNK,(i+1)*NET_CHUNK) }; to?nto(to,m):nsend(m); }
@@ -2282,7 +2336,7 @@ async function netSendPixels(L,x,y,w,h,to,full){
 function netOp(o){
   if(!NET.online||!NET.ready||!o) return;
   if(o.t==='group'){ o.ops.forEach(netOp); return; }
-  if(o.t==='px' && o.L.owner===myNetId && layers.includes(o.L)) netSendPixels(o.L,o.x,o.y,o.before.width,o.before.height);
+  if(o.t==='px' && o.L.owner===myNetId && layers.includes(o.L)) netSendPixels(o.L,o.x,o.y,o.w,o.h);
 }
 function netLayerProp(L){ if(NET.online && L && L.owner===myNetId) nsend({ t:'lprop', meta:layerMeta(L) }); }
 
@@ -2311,20 +2365,21 @@ async function netApply(m){
       break; }
     case 'px': {
       const L=layerByNid(m.nid); if(!L) return;
-      if(m.empty){ L.ctx.clearRect(0,0,docW,docH); netPxDone(L,m); return; }
+      if(m.empty){ L.data.fill(0); markAll(); netPxDone(L,m); return; }
       const b=NET.rxBuf[m.pid]||(NET.rxBuf[m.pid]={ parts:[], got:0 }); if(b.parts[m.i]===undefined){ b.parts[m.i]=m.d; b.got++; }
       if(b.got<m.n) return; delete NET.rxBuf[m.pid];
       try{ const bin=atob(b.parts.join('')), a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i);
         const bmp=await createImageBitmap(new Blob([a],{ type:'image/png' }));
-        if(m.full) L.ctx.clearRect(0,0,docW,docH); else L.ctx.clearRect(m.x,m.y,m.w,m.h);
-        L.ctx.drawImage(bmp,m.x,m.y); }catch(err){ console.warn('像素同步失敗',err); }
+        const c=mkCanvas(bmp.width,bmp.height); ctxOf(c).drawImage(bmp,0,0);
+        if(m.full){ L.data.fill(0); markAll(); }
+        blitInto(L,readCanvas(c),bmp.width,bmp.height,m.x,m.y,'copy'); }catch(err){ console.warn('像素同步失敗',err); }
       netPxDone(L,m); break; }
     case 'layer': { if(layerByNid(m.meta.nid)) return; const L=makeLayer(m.meta.name); Object.assign(L,m.meta); const cur=curLayer(); layers.push(L); active=layers.indexOf(cur); renderLayers(); req(); navDirty(); break; }
     case 'lprop': { const L=layerByNid(m.meta.nid); if(!L||L.owner!==m.f) return; Object.assign(L,{ name:m.meta.name, blend:m.meta.blend, opacity:m.meta.opacity, clip:m.meta.clip, alphaLock:m.meta.alphaLock }); renderLayers(); req(); navDirty(); break; }
     case 'pv': { if(m.f===myNetId) return; const v=NET.previews[m.f]; if(m.first||!v||v.id!==m.id) NET.previews[m.f]={ id:m.id, c:m.c, s:m.s, er:m.er, a:m.a, pts:[...m.pts] }; else v.pts.push(...m.pts); req(); break; }
     case 'chat': netChat(m.n,m.x,m.k); break;
     case 'sc': NET.scores=m.scores; netPlayersUI(); break;
-    case 'gclear': for(let i=1;i<layers.length;i++){ layers[i].ctx.clearRect(0,0,docW,docH); thumbQ.add(layers[i]); } flushThumbs(); NET.previews={}; clearHist(); req(); navDirty(); break;
+    case 'gclear': for(let i=1;i<layers.length;i++){ layers[i].data.fill(0); thumbQ.add(layers[i]); } markAll(); flushThumbs(); NET.previews={}; clearHist(); req(); navDirty(); break;
     case 'gstart': NG=Object.assign(ngEmpty(),{ active:true, order:m.order, dur:m.dur, total:m.order.length }); netChat(null,'🎮 你畫我猜開始！','sys'); netBanner(); netPlayersUI(); netUI(); break;
     case 'round': NG={ active:true, drawer:m.drawer, hint:m.hint, endAt:Date.now()+m.rem, round:m.idx+1, total:m.order.length, word:'', order:m.order, idx:m.idx, dur:m.dur };
       netChat(null,`第 ${NG.round}/${NG.total} 回合：${npname(m.drawer)} 來畫`,'sys'); netBanner(); netPlayersUI();
