@@ -140,6 +140,17 @@ body.focus .dock,body.focus #floats{display:none}
 #lbtns button svg{width:16px;height:16px}
 .ly .eye svg{width:16px;height:16px}
 .ly .eye.off{color:#666a72}
+/* 連線 */
+#netPlayers{display:flex;flex-direction:column;gap:2px;margin:6px 0}
+#netPlayers .np{display:flex;justify-content:space-between;padding:3px 6px;border-radius:4px;background:var(--pn2)}
+#netPlayers .np.me{outline:1px solid var(--ac)}
+#netChatLog{height:170px;overflow-y:auto;background:var(--bg);border-radius:4px;padding:4px 6px;font-size:12px;user-select:text;-webkit-user-select:text}
+#netChatLog div{margin:2px 0;word-break:break-all}
+#netChatLog b{color:#93c5fd;font-weight:600}
+#netChatLog .nc-sys{color:var(--mu)} #netChatLog .nc-ok{color:#4ade80;font-weight:600} #netChatLog .nc-g{color:#c084fc}
+#netBanner{position:absolute;top:10px;left:50%;transform:translateX(-50%);background:#0f172aee;padding:6px 16px;border-radius:20px;font-size:17px;display:none;white-space:nowrap;pointer-events:none;z-index:4;box-shadow:0 4px 16px #0008}
+#netBanner b{color:#fbbf24;letter-spacing:3px}
+#netTimer{color:#f87171;font-weight:700;margin-left:10px}
 /* 歷史 / 參考 */
 #histList{display:flex;flex-direction:column;gap:1px;max-height:300px;overflow-y:auto;font-size:12px}
 #histList div{display:flex;gap:6px;align-items:center;padding:4px 6px;border-radius:4px;cursor:pointer}
@@ -246,6 +257,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}
     <div id="dockL" class="dock"></div>
     <main id="stage">
       <canvas id="view"></canvas>
+      <div id="netBanner"><span id="netBannerTxt"></span><span id="netTimer"></span></div>
       <div id="xfbar">
         <button id="xfOk" class="on">✓ 套用 (Enter)</button>
         <button id="xfFh">⇋ 水平翻轉</button>
@@ -298,6 +310,36 @@ dialog .acts{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}
   <section class="pnl" data-id="opts"><div class="pbody" id="opts"></div></section>
   <section class="pnl" data-id="sizes" id="sizeSec"><div class="pbody"><div id="sizes"></div></div></section>
   <section class="pnl" data-id="history"><div class="pbody"><div id="histList"></div></div></section>
+  <section class="pnl" data-id="net"><div class="pbody">
+    <p class="hint" id="netFrameNote">在 Claude 頁面中無法連線（瀏覽器安全限制），請從 GitHub Pages 開啟。</p>
+    <div id="netCfg">
+      <div class="hint">連線用 Supabase 免費方案。到 supabase.com 建一個「新的 Organization」再建 Project，把 Project Settings → API 裡的 URL 和 anon key 貼過來。不用建資料表。</div>
+      <div class="op" style="grid-template-columns:54px 1fr"><span>URL</span><input type="text" id="netUrl" placeholder="https://xxxx.supabase.co" spellcheck="false"></div>
+      <div class="op" style="grid-template-columns:54px 1fr"><span>anon key</span><input type="text" id="netKey" placeholder="eyJhbGciOi…" spellcheck="false"></div>
+      <button id="netCfgSave" class="on">儲存設定</button>
+    </div>
+    <div id="netLobby">
+      <div class="op" style="grid-template-columns:54px 1fr"><span>暱稱</span><input type="text" id="netNick" maxlength="12"></div>
+      <button id="netHost" class="on" style="width:100%;margin:4px 0">建立房間</button>
+      <div style="display:flex;gap:4px"><input type="text" id="netCodeIn" placeholder="4 位數房號" inputmode="numeric" maxlength="4" style="flex:1"><button id="netJoin">加入</button></div>
+      <div class="hint">進房後每人會有自己的圖層，只能畫在自己的圖層上。<a href="#" id="netCfgEdit" style="color:var(--ac)">修改連線設定</a></div>
+    </div>
+    <div id="netRoom">
+      <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap"><span>房號 <b id="netCode" style="letter-spacing:2px;font-size:15px"></b></span><button id="netCopy">邀請</button><button id="netLeave">離開</button></div>
+      <div class="hint" style="display:flex;justify-content:space-between"><span id="netState"></span><span id="netStats"></span></div>
+      <div id="netPlayers"></div>
+      <div id="netChatLog"></div>
+      <form id="netChatF" style="display:flex;gap:4px;margin-top:4px"><input type="text" id="netChatIn" placeholder="聊天／猜答案" maxlength="100" autocomplete="off" style="flex:1"><button>送出</button></form>
+      <div id="netHostCtl" style="margin-top:8px;border-top:1px solid var(--ln);padding-top:6px">
+        <div style="font-weight:600;margin-bottom:4px">🎨 你畫我猜（房主）</div>
+        <div class="op" style="grid-template-columns:70px 1fr"><span>每回合</span><select id="ngSec"><option value="60">60 秒</option><option value="80" selected>80 秒</option><option value="100">100 秒</option><option value="120">120 秒</option></select></div>
+        <div class="op" style="grid-template-columns:70px 1fr"><span>每人輪</span><select id="ngRounds"><option>1</option><option>2</option><option>3</option></select></div>
+        <textarea id="ngWords" placeholder="自訂題目（空白或逗號分隔）" style="width:100%;height:54px;background:var(--bg);border:1px solid var(--ln);border-radius:4px;color:var(--tx);padding:4px"></textarea>
+        <label class="ck"><input type="checkbox" id="ngOnly"> 只用自訂題目</label>
+        <button id="ngStart" class="on">開始遊戲</button><button id="ngStop">結束遊戲</button>
+      </div>
+    </div>
+  </div></section>
   <section class="pnl" data-id="ref"><div class="pbody">
     <div class="refbar"><button id="refLoad" class="ib" data-ic="image" data-lb="載入"></button><button id="refFlip" class="ib" data-ic="flip" title="左右翻轉"></button><button id="refClear" class="ib" data-ic="trash" title="清除"></button></div>
     <canvas id="refCv" width="480" height="300"></canvas>
@@ -311,7 +353,7 @@ dialog .acts{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}
 <div class="floatprev" id="floatprev"></div>
 <input type="file" id="fileRef" accept="image/*" hidden>
 <input type="file" id="fileImg" accept="image/*" hidden>
-<input type="file" id="fileProj" accept=".tcp,.json,application/json" hidden>
+<input type="file" id="fileProj" accept=".tcp,.psd,.json,application/json,image/vnd.adobe.photoshop" hidden>
 
 <dialog id="newDlg"><form method="dialog">
   <h3>新畫布</h3>
@@ -343,9 +385,15 @@ dialog .acts{display:flex;justify-content:flex-end;gap:6px;margin-top:12px}
   <div class="op"><span>筆壓曲線</span><input type="range" id="sCurve" min="30" max="300"><span id="sCurveV"></span></div>
   <p class="hint">&lt;1 輕壓就有效果（軟）；&gt;1 要用力才有效果（硬）。</p>
   <div class="op"><span>最低筆壓</span><input type="range" id="sMinP" min="0" max="50"><span id="sMinPV"></span></div>
+  <label class="ck"><input type="checkbox" id="sGpu"> GPU 筆刷引擎（WebGL2）<span class="hint" id="sGpuSt" style="margin:0 0 0 6px"></span></label>
+  <p class="hint">開啟後筆刷改由顯示卡繪製，大筆刷與混色筆更流暢。若遇到顯示異常可以關閉。</p>
   <div class="acts"><button value="close" class="on">完成</button></div>
 </form></dialog>
 
+<dialog id="askDlg"><form method="dialog">
+  <h3 id="askTitle">確認</h3><p id="askMsg" style="line-height:1.6"></p>
+  <div class="acts"><button value="no">取消</button><button value="yes" class="on" id="askYes">確定</button></div>
+</form></dialog>
 <dialog id="keyDlg"><form method="dialog">
   <h3>快捷鍵 / 手勢</h3>
   <div class="keys" id="keyList"></div>
@@ -396,7 +444,7 @@ const SMAX = 1000;
 const BLENDS = [['source-over','正常'],['multiply','色彩增值'],['screen','濾色'],['overlay','覆蓋'],['darken','變暗'],['lighten','變亮'],
   ['color-dodge','加亮顏色'],['color-burn','加深顏色'],['hard-light','實光'],['soft-light','柔光'],['difference','差異化'],['exclusion','排除'],
   ['hue','色相'],['saturation','飽和度'],['color','顏色'],['luminosity','明度'],['lighter','發光（加亮）']];
-const SET = { finger:'auto', curve:1, minP:0, stab:3, sym:'none' };
+const SET = { finger:'auto', curve:1, minP:0, stab:3, sym:'none', gpu:true };
 let tool = 'pen';
 const tcfg = () => TD[tool];
 const kindOf = t => TD[t].kind;
@@ -559,6 +607,7 @@ function makeBuffers(){
 }
 const curLayer = () => layers[active];
 function newDoc(w,h,bg=true){
+  if(NET.online){ toast('連線中不能開新畫布'); return; }
   if(float) cancelTransform();
   docW=w; docH=h; layers=[]; layerCounter=0; clearHist(); makeBuffers();
   if(bg){ const b=makeLayer('背景'); b.ctx.fillStyle='#fff'; b.ctx.fillRect(0,0,w,h); layers.push(b); }
@@ -614,6 +663,7 @@ function render(){
   checker.setTransform(new DOMMatrix().scaleSelf(1/view.zoom,1/view.zoom)); c.fillStyle=checker; c.fillRect(0,0,docW,docH);
   c.imageSmoothingEnabled = view.zoom<2 || Math.abs(view.rot)%90>.01; c.imageSmoothingQuality='high';
   drawLayers(c,true);
+  if(NET.online) drawPreviews(c);
   if(hasSel || selDrawing){ c.drawImage(selOv,0,0); }
   if(SET.sym!=='none'){ c.save(); c.lineWidth=1/view.zoom; c.setLineDash([6/view.zoom,6/view.zoom]); c.strokeStyle='#00b4ff'; c.beginPath();
     const cx=docW/2, cy=docH/2, R=Math.hypot(docW,docH);
@@ -634,18 +684,20 @@ function render(){
 const panLike = () => spaceDown || mode==='pan' || mode==='gesture' || mode==='rot' || mode==='zoomdrag';
 
 // ============ 筆畫合成 ============
-let stroking=false, curOpacity=1, curErase=false, curTex=null, curTexS=0, bbox=null;
+let stroking=false, curOpacity=1, curErase=false, curTex=null, curTexS=0, bbox=null, strokeSrc=null, useGL=false;
 const emptyBox = () => ({ x0:Infinity, y0:Infinity, x1:-Infinity, y1:-Infinity });
 function growBox(x0,y0,x1,y1){ if(x0<bbox.x0)bbox.x0=x0; if(y0<bbox.y0)bbox.y0=y0; if(x1>bbox.x1)bbox.x1=x1; if(y1>bbox.y1)bbox.y1=y1; }
 function intBox(){ const x=clamp(Math.floor(bbox.x0),0,docW), y=clamp(Math.floor(bbox.y0),0,docH), x1=clamp(Math.ceil(bbox.x1),0,docW), y1=clamp(Math.ceil(bbox.y1),0,docH); return { x, y, w:x1-x, h:y1-y }; }
-function beginStroke(opacity, erase, tex, texS){
+function beginStroke(opacity, erase, tex, texS, gl){
+  useGL=!!gl; strokeSrc=useGL?GL.cv:strokeCv;
   stroking=true; curOpacity=opacity; curErase=!!erase; curTex=tex&&tex!=='none'?tex:null; curTexS=texS||0; bbox=emptyBox();
   const s=ctxOf(scratchCv); s.clearRect(0,0,docW,docH); s.drawImage(curLayer().cv,0,0);
 }
 function strokeSource(b){
-  if(!hasSel && !curTex) return strokeCv;
+  if(useGL) glFlush();
+  if(!hasSel && !curTex) return strokeSrc;
   const t=ctxOf(tmpCv); t.globalAlpha=1; t.globalCompositeOperation='source-over'; t.clearRect(b.x,b.y,b.w,b.h);
-  t.drawImage(strokeCv,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h);
+  t.drawImage(strokeSrc,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h);
   if(curTex){ t.globalCompositeOperation='destination-out'; t.globalAlpha=curTexS; t.fillStyle=texPattern(curTex); t.fillRect(b.x,b.y,b.w,b.h); t.globalAlpha=1; }
   if(hasSel){ t.globalCompositeOperation='destination-in'; t.drawImage(selCv,b.x,b.y,b.w,b.h,b.x,b.y,b.w,b.h); }
   t.globalCompositeOperation='source-over'; return tmpCv;
@@ -666,12 +718,12 @@ function commitStroke(label){
     const before=L.ctx.getImageData(b.x,b.y,b.w,b.h);
     compositeStroke(L.ctx,L,b);
     pushHist({ t:'px', L, x:b.x, y:b.y, before, after:L.ctx.getImageData(b.x,b.y,b.w,b.h) },label);
-    ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); markDirty(L);
+    if(useGL) glClear(); else ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); markDirty(L);
   }
-  req();
+  useGL=false; req();
 }
 function cancelStroke(){
-  if(stroking){ const b=intBox(); if(b.w>0) ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); stroking=false; }
+  if(stroking){ const b=intBox(); if(useGL){ GL.n=0; glClear(); } else if(b.w>0) ctxOf(strokeCv).clearRect(b.x,b.y,b.w,b.h); stroking=false; useGL=false; }
   if(direct){ curLayer().ctx.putImageData(direct.before,0,0); direct=null; }
   if(selStroke){ restoreSel(selStroke.before); selStroke=null; selDrawing=false; }
   st=null; req();
@@ -687,6 +739,93 @@ function updSym(){
   else symMats=[I];
   req();
 }
+
+// ============ GPU 筆刷引擎（WebGL2）============
+// 每個筆觸點是一個 instanced quad，一次 draw call 畫完整批；
+// 混色筆在 shader 內直接讀圖層材質（mipmap 依筆刷大小取平均），不需要把像素讀回 CPU。
+const GL={ ok:false, failed:false, n:0, cap:0, data:null, rgb:[0,0,0] };
+const GL_VS=`#version 300 es
+layout(location=0) in vec4 a_p; layout(location=1) in vec4 a_c; layout(location=2) in vec4 a_t;
+uniform vec2 u_doc;
+out vec2 v_uv; out vec3 v_c; out float v_a; out vec2 v_tr; out vec2 v_ct; out float v_lod; flat out float v_tip; out float v_bl;
+void main(){
+  vec2 q=vec2(float(gl_VertexID&1),float(gl_VertexID>>1));
+  vec2 p=a_p.xy+(q*2.0-1.0)*a_p.z;
+  v_uv=q; v_c=a_c.rgb; v_tip=a_c.a; v_a=a_p.w; v_tr=a_t.xy/u_doc; v_ct=a_p.xy/u_doc; v_bl=a_t.z; v_lod=log2(max(1.0,a_p.z*0.8));
+  gl_Position=vec4(p.x/u_doc.x*2.0-1.0,1.0-p.y/u_doc.y*2.0,0.0,1.0);
+}`;
+const GL_FS=`#version 300 es
+precision highp float; precision highp sampler2DArray;
+uniform sampler2DArray u_tips; uniform sampler2D u_layer; uniform float u_mix,u_keep,u_dil;
+in vec2 v_uv; in vec3 v_c; in float v_a; in vec2 v_tr; in vec2 v_ct; in float v_lod; flat in float v_tip; in float v_bl;
+out vec4 o;
+void main(){
+  float m=texture(u_tips,vec3(v_uv,v_tip)).a;
+  vec3 c=v_c; float a=v_a*m;
+  if(u_mix>0.5){
+    vec4 s=vec4(0.0);
+    for(int i=0;i<6;i++){ float t=(float(i)+0.5)/6.0; s+=textureLod(u_layer,mix(v_ct,v_tr,t),v_lod)*(1.15-t*0.3); }
+    s/=6.0*0.85;
+    vec3 sc=s.a>0.004?s.rgb/s.a:c;
+    c=mix(c,sc,v_bl);
+    a*=(u_keep>0.5?1.0:mix(1.0,s.a,v_bl))*(1.0-u_dil*0.85);
+  }
+  a=clamp(a,0.0,1.0); o=vec4(c*a,a);
+}`;
+const TIP_INDEX={ hard:0, soft:1, grain:2 };
+function glInit(){
+  if(GL.failed || !SET.gpu) return false;
+  if(GL.ok && GL.w===docW && GL.h===docH) return true;
+  try{
+    if(!GL.gl){
+      const c=document.createElement('canvas'); c.width=docW; c.height=docH;
+      const gl=c.getContext('webgl2',{ premultipliedAlpha:true, preserveDrawingBuffer:true, antialias:false, alpha:true, depth:false, stencil:false });
+      if(!gl){ GL.failed=true; return false; }
+      const sh=(t,src)=>{ const x=gl.createShader(t); gl.shaderSource(x,src); gl.compileShader(x); if(!gl.getShaderParameter(x,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x)); return x; };
+      const pr=gl.createProgram(); gl.attachShader(pr,sh(gl.VERTEX_SHADER,GL_VS)); gl.attachShader(pr,sh(gl.FRAGMENT_SHADER,GL_FS)); gl.linkProgram(pr);
+      if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+      gl.useProgram(pr);
+      const U=n=>gl.getUniformLocation(pr,n);
+      GL.u={ doc:U('u_doc'), mix:U('u_mix'), keep:U('u_keep'), dil:U('u_dil') };
+      gl.uniform1i(U('u_tips'),0); gl.uniform1i(U('u_layer'),1);
+      const names=[['hard',0],['soft',0],['grain',0],['grain',1],['grain',2],['grain',3]];
+      const data=new Uint8Array(TIPSZ*TIPSZ*4*names.length);
+      names.forEach(([t,i],k)=>data.set(ctxOf(getMask(t,i)).getImageData(0,0,TIPSZ,TIPSZ).data,k*TIPSZ*TIPSZ*4));
+      gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D_ARRAY,gl.createTexture());
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+      gl.texImage3D(gl.TEXTURE_2D_ARRAY,0,gl.RGBA8,TIPSZ,TIPSZ,names.length,0,gl.RGBA,gl.UNSIGNED_BYTE,data);
+      gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D_ARRAY,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.activeTexture(gl.TEXTURE1); GL.layerTex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,GL.layerTex);
+      gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array(4));
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR_MIPMAP_LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+      gl.bindVertexArray(gl.createVertexArray()); GL.buf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,GL.buf);
+      for(let i=0;i<3;i++){ gl.enableVertexAttribArray(i); gl.vertexAttribPointer(i,4,gl.FLOAT,false,48,i*16); gl.vertexAttribDivisor(i,1); }
+      gl.enable(gl.BLEND); gl.blendFunc(gl.ONE,gl.ONE_MINUS_SRC_ALPHA); gl.clearColor(0,0,0,0);
+      c.addEventListener('webglcontextlost',e=>{ e.preventDefault(); GL.ok=false; GL.failed=true; toast('GPU 筆刷引擎中斷，已改用一般模式'); });
+      GL.gl=gl; GL.cv=c; GL.cap=4096; GL.data=new Float32Array(GL.cap*12);
+    }
+    const gl=GL.gl; GL.cv.width=docW; GL.cv.height=docH; gl.viewport(0,0,docW,docH); gl.uniform2f(GL.u.doc,docW,docH); gl.clear(gl.COLOR_BUFFER_BIT);
+    GL.w=docW; GL.h=docH; GL.ok=true; return true;
+  }catch(err){ console.warn('GPU 筆刷引擎無法啟用：',err); GL.failed=true; GL.ok=false; return false; }
+}
+function glBegin(T,L){
+  const gl=GL.gl, mix=T.kind==='mix';
+  gl.uniform1f(GL.u.mix,mix?1:0); gl.uniform1f(GL.u.keep,T.keepOp?1:0); gl.uniform1f(GL.u.dil,mix?T.dilute:0);
+  if(mix){ gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D,GL.layerTex); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,true);
+    gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,L.cv); gl.generateMipmap(gl.TEXTURE_2D); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false); }
+  const f=hexRgb(fgHex); GL.rgb=[f.r/255,f.g/255,f.b/255]; GL.n=0; gl.clear(gl.COLOR_BUFFER_BIT);
+}
+function glStamp(x,y,r,a,tip,tx,ty,bl){
+  if(GL.n>=GL.cap){ const d=new Float32Array(GL.cap*2*12); d.set(GL.data); GL.data=d; GL.cap*=2; }
+  const d=GL.data, o=GL.n*12, c=GL.rgb;
+  d[o]=x; d[o+1]=y; d[o+2]=r; d[o+3]=a; d[o+4]=c[0]; d[o+5]=c[1]; d[o+6]=c[2]; d[o+7]=tip; d[o+8]=tx; d[o+9]=ty; d[o+10]=bl; d[o+11]=0;
+  GL.n++;
+}
+function glFlush(){ if(!GL.n) return; const gl=GL.gl; gl.bindBuffer(gl.ARRAY_BUFFER,GL.buf); gl.bufferData(gl.ARRAY_BUFFER,GL.data.subarray(0,GL.n*12),gl.STREAM_DRAW); gl.drawArraysInstanced(gl.TRIANGLE_STRIP,0,4,GL.n); GL.n=0; }
+function glClear(){ if(GL.gl){ GL.n=0; GL.gl.clear(GL.gl.COLOR_BUFFER_BIT); } }
 
 // ============ 筆刷引擎 ============
 let st=null, mixSt=null;
@@ -710,6 +849,13 @@ function mixColor(T,x,y,r,p){
 function stampPaint(x,y,p){
   const T=tcfg(), r=radius(T,p), sx=strokeCv._ctx||ctxOf(strokeCv);
   let a=T.flow*(T.flowP?(.08+.92*p):1);
+  if(useGL){
+    const tip=TIP_INDEX[T.tip]+(T.tip==='grain'?(Math.random()*4|0):0), mix=T.kind==='mix', bl=mix?T.blend*(T.blendP?p:1):0;
+    const dir=st&&st.dir, back=mix&&dir?{ x:x-dir.x*(0.4+T.persist*9)*r, y:y-dir.y*(0.4+T.persist*9)*r }:{ x, y };
+    for(const m of symMats){ const q=m.transformPoint({x,y}), b=m.transformPoint(back);
+      glStamp(q.x,q.y,r,clamp(a,0,1),tip,b.x,b.y,bl); growBox(q.x-r-2,q.y-r-2,q.x+r+2,q.y+r+2); }
+    return;
+  }
   for(const m of symMats){
     const q=m.transformPoint({x,y}); let tip;
     if(T.kind==='mix'){ const c=mixColor(T,q.x,q.y,r,p); a*=1; sx.globalAlpha=clamp(a*c.a,0,1); tip=tintTip(T.tip,c.r,c.g,c.b); }
@@ -743,8 +889,11 @@ function strokeStart(p){
   const T=tcfg(), k=T.kind;
   st={ buf:[p], last:{...p}, need:0, raw:p, prevStamp:{...p} };
   if(k==='paint'||k==='mix'){
-    beginStroke(T.opacity,T.erase,T.tex,T.texS);
-    if(k==='mix'){ const s=sampleAt(p.x,p.y,radius(T,p.p)), f=hexRgb(fgHex); mixSt={ n:0, P: s ? {...s} : { ...f, a:0 } }; }
+    const g=glInit();
+    beginStroke(T.opacity,T.erase,T.tex,T.texS,g);
+    if(g) glBegin(T,curLayer());
+    else if(k==='mix'){ const s=sampleAt(p.x,p.y,radius(T,p.p)), f=hexRgb(fgHex); mixSt={ n:0, P: s ? {...s} : { ...f, a:0 } }; }
+    netPvStart(p,T);
     stampPaint(p.x,p.y,p.p);
   } else if(k==='smudge'||k==='blur'){
     bbox=emptyBox(); direct={ before:curLayer().ctx.getImageData(0,0,docW,docH) };
@@ -758,6 +907,7 @@ function strokeStart(p){
 function strokeTo(t){
   const T=tcfg(), a=st.last, dx=t.x-a.x, dy=t.y-a.y, d=Math.hypot(dx,dy);
   if(d<1e-3) return;
+  st.dir={ x:dx/d, y:dy/d };
   let tr=0;
   while(d-tr>=st.need){
     tr+=st.need; const f=tr/d, q={ x:a.x+dx*f, y:a.y+dy*f, p:a.p+(t.p-a.p)*f };
@@ -771,11 +921,11 @@ function strokeTo(t){
 function strokeMove(p){
   st.raw=p; st.buf.push(p); const N=stabN(); while(st.buf.length>N) st.buf.shift();
   let x=0,y=0,pp=0; for(const q of st.buf){ x+=q.x; y+=q.y; pp+=q.p; } const n=st.buf.length;
-  strokeTo({ x:x/n, y:y/n, p:pp/n });
+  strokeTo({ x:x/n, y:y/n, p:pp/n }); if(NET.pvOut) netPvAdd({ x:x/n, y:y/n });
   if(tcfg().kind==='sel') refreshSelOv(true);
 }
 function strokeEnd(){
-  if(!st) return; strokeTo(st.raw);
+  if(!st) return; strokeTo(st.raw); netPvEnd();
   const k=tcfg().kind; st=null;
   if(k==='paint'||k==='mix'){ commitStroke(); if(!tcfg().erase) pushRecent(); }
   else if(k==='smudge'||k==='blur'){ const L=curLayer(), b=intBox();
@@ -995,6 +1145,7 @@ function copySel(cut){
   if(cut) eraseSelection(); else toast('已複製');
 }
 function pasteCanvas(c,x,y,name){
+  if(netBlock()) return;
   const L=makeLayer(name||'貼上'); L.ctx.drawImage(c,x,y);
   const idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx },name||'貼上'); markDirty(L);
   if(hasSel){ hasSel=false; ctxOf(selCv).clearRect(0,0,docW,docH); refreshSelOv(); }
@@ -1104,7 +1255,7 @@ function pushHist(op,label){
   undoStack.push(op); histBytes+=opBytes(op);
   for(const o of redoStack) histBytes-=opBytes(o); redoStack.length=0;
   while(histBytes>HIST_MAX && undoStack.length>1) histBytes-=opBytes(undoStack.shift());
-  updHist(); renderHistorySoon();
+  updHist(); renderHistorySoon(); netOp(op);
 }
 function revert(o){ switch(o.t){
   case 'px': o.L.ctx.putImageData(o.before,o.x,o.y); markDirty(o.L); break;
@@ -1116,8 +1267,8 @@ function reapply(o){ switch(o.t){
   case 'add': insertLayer(o.L,o.idx); break; case 'del': removeLayer(o.L); break;
   case 'move': moveLayerTo(o.L,o.to); break; case 'sel': restoreSel(o.after); break;
   case 'group': for(const x of o.ops) reapply(x); break; } }
-function undo(){ if(mode) return; if(float){ cancelTransform(); return; } const o=undoStack.pop(); if(!o) return toast('沒有可復原的步驟'); revert(o); redoStack.push(o); afterHist(); }
-function redo(){ if(mode||float) return; const o=redoStack.pop(); if(!o) return; reapply(o); undoStack.push(o); afterHist(); }
+function undo(){ if(mode) return; if(float){ cancelTransform(); return; } const o=undoStack.pop(); if(!o) return toast('沒有可復原的步驟'); revert(o); redoStack.push(o); afterHist(); netOp(o); }
+function redo(){ if(mode||float) return; const o=redoStack.pop(); if(!o) return; reapply(o); undoStack.push(o); afterHist(); netOp(o); }
 function afterHist(){ renderLayers(); updHist(); req(); navDirty(); scheduleSave(); renderHistorySoon(); }
 function updHist(){ $('#bUndo').disabled=!undoStack.length&&!float; $('#bRedo').disabled=!redoStack.length; statusUI(); }
 
@@ -1126,12 +1277,13 @@ function insertLayer(L,idx){ layers.splice(idx,0,L); active=idx; renderLayers();
 function removeLayer(L){ const i=layers.indexOf(L); if(i<0) return; layers.splice(i,1); active=clamp(active>=i?active-1:active,0,layers.length-1); renderLayers(); req(); navDirty(); scheduleSave(); }
 function moveLayerTo(L,to){ const i=layers.indexOf(L); layers.splice(i,1); layers.splice(to,0,L); active=to; renderLayers(); req(); navDirty(); scheduleSave(); }
 function preOp(){ if(float) commitTransform(); }
-function addLayer(){ preOp(); const L=makeLayer('圖層'+(++layerCounter)), idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx }); markDirty(L); }
-function dupLayer(){ preOp(); const S=curLayer(), L=makeLayer(S.name+' 拷貝'); L.ctx.drawImage(S.cv,0,0); Object.assign(L,{ opacity:S.opacity, blend:S.blend, alphaLock:S.alphaLock, clip:S.clip });
+function addLayer(){ if(netBlock()) return; preOp(); const L=makeLayer('圖層'+(++layerCounter)), idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx }); markDirty(L); }
+function dupLayer(){ if(netBlock()) return; preOp(); const S=curLayer(), L=makeLayer(S.name+' 拷貝'); L.ctx.drawImage(S.cv,0,0); Object.assign(L,{ opacity:S.opacity, blend:S.blend, alphaLock:S.alphaLock, clip:S.clip });
   const idx=active+1; insertLayer(L,idx); pushHist({ t:'add', L, idx }); markDirty(L); }
-function delLayer(){ preOp(); if(layers.length<=1) return toast('至少要保留一個圖層'); const L=curLayer(), idx=active; pushHist({ t:'del', L, idx }); removeLayer(L); }
-function moveLayer(dir){ preOp(); const from=active, to=active+dir; if(to<0||to>=layers.length) return; const L=curLayer(); moveLayerTo(L,to); pushHist({ t:'move', L, from, to }); }
+function delLayer(){ if(netBlock()) return; preOp(); if(layers.length<=1) return toast('至少要保留一個圖層'); const L=curLayer(), idx=active; pushHist({ t:'del', L, idx }); removeLayer(L); }
+function moveLayer(dir){ if(netBlock()) return; preOp(); const from=active, to=active+dir; if(to<0||to>=layers.length) return; const L=curLayer(); moveLayerTo(L,to); pushHist({ t:'move', L, from, to }); }
 function mergeDown(){
+  if(netBlock()) return;
   preOp(); if(active===0) return toast('最下層無法向下合併');
   const up=curLayer(), low=layers[active-1], idx=active, before=low.ctx.getImageData(0,0,docW,docH);
   if(up.visible){ let src=up.cv;
@@ -1143,6 +1295,7 @@ function mergeDown(){
   removeLayer(up); markDirty(low);
 }
 function mergeVisible(){
+  if(netBlock()) return;
   preOp(); const vis=layers.filter(L=>L.visible); if(vis.length<2) return toast('可見圖層不足兩個');
   const m=mergedCanvas(), L=makeLayer('合併圖層'); L.ctx.drawImage(m,0,0);
   const ops=[]; for(let i=layers.length-1;i>=0;i--) if(layers[i].visible){ ops.push({ t:'del', L:layers[i], idx:i }); }
@@ -1174,12 +1327,12 @@ function renderLayers(){
   statusUI();
 }
 $('#lBlend').innerHTML=BLENDS.map(([v,n])=>`<option value="${v}">${n}</option>`).join('');
-$('#lName').oninput=e=>{ curLayer().name=e.target.value||'未命名'; const r=$('#llist .act .nm'); if(r) r.textContent=curLayer().name; scheduleSave(); };
+$('#lName').oninput=e=>{ curLayer().name=e.target.value||'未命名'; clearTimeout(window._lnT); const LL=curLayer(); window._lnT=setTimeout(()=>netLayerProp(LL),500); const r=$('#llist .act .nm'); if(r) r.textContent=curLayer().name; scheduleSave(); };
 $('#lOp').oninput=e=>{ curLayer().opacity=e.target.value/100; $('#lOpV').textContent=e.target.value+'%'; req(); };
-$('#lOp').onchange=()=>{ renderLayers(); navDirty(); scheduleSave(); };
-$('#lBlend').onchange=e=>{ curLayer().blend=e.target.value; renderLayers(); req(); navDirty(); scheduleSave(); };
+$('#lOp').onchange=()=>{ netLayerProp(curLayer()); renderLayers(); navDirty(); scheduleSave(); };
+$('#lBlend').onchange=e=>{ curLayer().blend=e.target.value; netLayerProp(curLayer()); renderLayers(); req(); navDirty(); scheduleSave(); };
 $('#lLock').onchange=e=>{ curLayer().alphaLock=e.target.checked; renderLayers(); scheduleSave(); };
-$('#lClip').onchange=e=>{ curLayer().clip=e.target.checked; renderLayers(); req(); navDirty(); scheduleSave(); };
+$('#lClip').onchange=e=>{ curLayer().clip=e.target.checked; netLayerProp(curLayer()); renderLayers(); req(); navDirty(); scheduleSave(); };
 $('#lAdd').onclick=addLayer; $('#lDup').onclick=dupLayer; $('#lDel').onclick=delLayer;
 $('#lUp').onclick=()=>moveLayer(1); $('#lDown').onclick=()=>moveLayer(-1);
 $('#lMerge').onclick=mergeDown; $('#lClear').onclick=clearLayer;
@@ -1304,6 +1457,7 @@ cv.addEventListener('pointerdown', e => {
   if(k==='rotate'){ if(e.detail===2){ setRot(0); return; } startRot(e,l); return; }
   if(k==='zoom'){ startZoomDrag(e,l,true); return; }
   const p=docP(e);
+  if(NET.online && ['move','paint','mix','smudge','blur','fill','shape'].includes(k) && !netCanPaint()) return;
   if(k==='move'){ if(startTransform()){ mode='xf'; pid=e.pointerId; xfStart(e,l); } return; }
   if(k==='rsel'||k==='lasso'){ mode='seldrag'; pid=e.pointerId; selDrag={ kind:k, mode:selModeOf(e), a:p, b:p, pts:[p] }; req(); return; }
   if(k==='wand'){ wandAt(p,selModeOf(e)); return; }
@@ -1420,7 +1574,7 @@ window.addEventListener('blur', () => { spaceDown=altDown=false; updCursor(); })
 
 // ============ 選單 ============
 const MENUS = {
-  '檔案':[['新畫布…','Ctrl+N',()=>openNew()],['開啟專案 (.tcp)…','Ctrl+O',()=>openProject()],['儲存專案','Ctrl+S',()=>saveProject()],['另存專案…','Ctrl+Shift+S',()=>saveProject(true)],'-',
+  '檔案':[['新畫布…','Ctrl+N',()=>openNew()],['開啟專案／PSD…','Ctrl+O',()=>openProject()],['儲存專案','Ctrl+S',()=>saveProject()],['另存專案…','Ctrl+Shift+S',()=>saveProject(true)],'-',
           ['匯入圖片為圖層…','',()=>$('#fileImg').click()],['匯出 PNG…','Ctrl+Shift+E',()=>exportPNG()],['匯出目前圖層 PNG…','',()=>exportPNG(true)],['匯出 PSD（保留圖層）','',()=>exportPSD()],'-',['安裝為應用程式','',()=>installApp()]],
   '編輯':[['復原','Ctrl+Z',undo],['重做','Ctrl+Y',redo],'-',['剪下','Ctrl+X',()=>copySel(true)],['複製','Ctrl+C',()=>copySel(false)],['貼上為新圖層','Ctrl+V',pasteInternal],'-',
           ['以前景色填滿','',fillSelection],['清除','Backspace',eraseSelection],['自由變形','Ctrl+T',()=>{ setTool('move'); startTransform(); }],'-',['設定…','',()=>openSettings()]],
@@ -1437,6 +1591,7 @@ const MENUS = {
   '工作桌':()=>[ ...PIDS.map(id=>[(LAY.hidden.includes(id)?'　 ':'✓ ')+PANELS[id][0],'',()=>LAY.hidden.includes(id)?showPanel(id):hidePanel(id)]), '-',
           ...Object.keys(PRESETS_LAY).map(k=>['版面：'+PRESETS_LAY[k].name,'',()=>usePreset(k)]), '-',
           ['專注模式（隱藏所有面板）','Tab',()=>togglePanel()], ['提示：拖曳面板標題即可移動、併欄、浮動','',()=>{}] ],
+  '連線':[['開啟連線面板','',()=>{ if(LAY.hidden.includes('net')) showPanel('net'); document.body.classList.add('panel'); }],['離開房間','',()=>netLeave()]],
   '說明':[['快捷鍵與手勢','',()=>openKeys()],['關於／版本','',()=>openAbout()]],
 };
 const drop=document.createElement('div'); drop.className='drop'; document.body.appendChild(drop);
@@ -1481,11 +1636,11 @@ function exportPNG(layerOnly){
     $('#expDlg').showModal(); },'image/png');
 }
 $('#expSave').onclick=()=>{ if(expBlob) saveBlob(expBlob,expName); };
-const APP_VER='1.0.0';
+const APP_VER='1.1.0';
 const inFrame = (()=>{ try{ return window.self!==window.top; }catch{ return true; } })();
 const canFS = !inFrame && 'showSaveFilePicker' in window;
 let projHandle=null, projName='';
-const TCP_TYPES=[{ description:'天才小畫家專案', accept:{ 'application/x-tiancai':['.tcp'] } }];
+const TCP_TYPES=[{ description:'天才小畫家專案 / PSD', accept:{ 'application/x-tiancai':['.tcp'], 'image/vnd.adobe.photoshop':['.psd'] } }];
 function setProjName(n){ projName=n||''; document.title=(projName?projName.replace(/\.tcp$/,'')+' – ':'')+'天才小畫家'; }
 async function buildProjectBlob(){
   const L2=[]; for(const L of layers){ const b=await new Promise(r=>L.cv.toBlob(r,'image/png')); L2.push({ name:L.name, visible:L.visible, opacity:L.opacity, blend:L.blend, alphaLock:L.alphaLock, clip:L.clip, png:await blobToDataURL(b) }); }
@@ -1503,11 +1658,95 @@ async function saveProject(saveAs){
 }
 const blobToDataURL = b => new Promise(r=>{ const f=new FileReader(); f.onload=()=>r(f.result); f.readAsDataURL(b); });
 function dataURLToBlob(u){ const [h,b64]=u.split(','); const bin=atob(b64), a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i); return new Blob([a],{ type:(h.match(/data:([^;]+)/)||[])[1]||'image/png' }); }
-async function openProjectFile(f,handle){
+function ask(msg,title='確認',yes='確定'){ return new Promise(res=>{ const d=$('#askDlg'); $('#askTitle').textContent=title; $('#askMsg').textContent=msg; $('#askYes').textContent=yes;
+  d.returnValue=''; d.onclose=()=>res(d.returnValue==='yes'); d.showModal(); }); }
+async function confirmReplace(){ if(!undoStack.length && !redoStack.length) return true;
+  return ask('開啟後會取代目前的畫布（目前作品已自動儲存在這台裝置，但開啟新檔後會被覆蓋）。要繼續嗎？','開啟檔案','開啟'); }
+async function openProjectFile(f,handle,skipAsk){
+  if(NET.online) return toast('連線中不能開啟其他檔案，請先離開房間');
+  const head=new Uint8Array(await f.slice(0,4).arrayBuffer());
+  const isPSD=head[0]===0x38&&head[1]===0x42&&head[2]===0x50&&head[3]===0x53;
+  if(!skipAsk && !(await confirmReplace())) return;
+  if(isPSD) return importPSD(f);
   try{ const d=JSON.parse(await f.text()); if(d.format!=='tiancai') throw 0;
     await loadDocData({ w:d.w, h:d.h, active:d.active, layers:d.layers.map(s=>({ ...s, blob:dataURLToBlob(s.png) })) }); clearHist();
     projHandle=handle||null; setProjName(f.name); toast('已開啟 '+f.name); }
   catch{ toast('不是有效的天才小畫家專案檔'); }
+}
+
+// ---- PSD 匯入：8-bit RGB；支援 RLE／未壓縮／ZIP、Unicode 圖層名、混合模式、剪裁、隱藏；群組會攤平 ----
+let PSD_BLEND_IN=null;
+function blendIn(k){ if(!PSD_BLEND_IN){ PSD_BLEND_IN={}; for(const x in PSD_BLEND) PSD_BLEND_IN[PSD_BLEND[x]]=x; Object.assign(PSD_BLEND_IN,{ pass:'source-over', lbrn:'color-burn', lLit:'hard-light', vLit:'hard-light', pLit:'hard-light', hMix:'hard-light', dkCl:'darken', lgCl:'lighten', fsub:'difference', fdiv:'color-dodge' }); } return PSD_BLEND_IN[k]||'source-over'; }
+async function inflate(bytes){ const ds=new DecompressionStream('deflate'); const out=await new Response(new Blob([bytes]).stream().pipeThrough(ds)).arrayBuffer(); return new Uint8Array(out); }
+function unpackBits(src,o,len,dst,dOff,n){ const end=o+len; let d=dOff; const dEnd=dOff+n;
+  while(o<end && d<dEnd){ let c=src[o++]; if(c>127) c-=256;
+    if(c>=0){ const k=c+1; for(let i=0;i<k&&d<dEnd;i++) dst[d++]=src[o++]; }
+    else if(c!==-128){ const k=1-c, v=src[o++]; for(let i=0;i<k&&d<dEnd;i++) dst[d++]=v; } }
+}
+async function decodeChannel(u,v,o,len,w,h){
+  const comp=v.getUint16(o), N=w*h, out=new Uint8Array(N); let p=o+2;
+  if(comp===0) out.set(u.subarray(p,p+Math.min(N,len-2)));
+  else if(comp===1){ let rp=p+h*2; for(let y=0;y<h;y++){ const c=v.getUint16(p+y*2); unpackBits(u,rp,c,out,y*w,w); rp+=c; } }
+  else { const raw=await inflate(u.subarray(p,o+len)); if(comp===3){ for(let y=0;y<h;y++) for(let x=1;x<w;x++) raw[y*w+x]=(raw[y*w+x]+raw[y*w+x-1])&255; } out.set(raw.subarray(0,N)); }
+  return out;
+}
+async function importPSD(f){
+  toast('讀取 PSD 中…'); await new Promise(r=>setTimeout(r,30));
+  try{
+    const buf=await f.arrayBuffer(), u=new Uint8Array(buf), v=new DataView(buf); let o=0;
+    const str=n=>{ let x=''; for(let i=0;i<n;i++) x+=String.fromCharCode(u[o+i]); o+=n; return x; };
+    if(str(4)!=='8BPS') throw new Error('不是 PSD 檔');
+    const ver=v.getUint16(o); o+=8; if(ver!==1) throw new Error('不支援 PSB（大型文件）格式');
+    const nch=v.getUint16(o); o+=2; const H=v.getUint32(o); o+=4; const W=v.getUint32(o); o+=4; const depth=v.getUint16(o); o+=2; const cmode=v.getUint16(o); o+=2;
+    if(depth!==8) throw new Error(`只支援 8-bit（這個檔案是 ${depth}-bit）`);
+    if(cmode!==3) throw new Error('只支援 RGB 色彩模式');
+    if(W*H>16.8e6) throw new Error('畫布太大（上限約 1600 萬像素）');
+    o+=4+v.getUint32(o); o+=4+v.getUint32(o);
+    const lmLen=v.getUint32(o); o+=4; const lmEnd=o+lmLen; const out=[];
+    if(lmLen>0){
+      const liLen=v.getUint32(o); o+=4;
+      if(liLen>0){
+        const count=Math.abs(v.getInt16(o)); o+=2; const recs=[];
+        for(let i=0;i<count;i++){
+          const top=v.getInt32(o), left=v.getInt32(o+4), bottom=v.getInt32(o+8), right=v.getInt32(o+12); o+=16;
+          const cn=v.getUint16(o); o+=2; const chs=[]; for(let k=0;k<cn;k++){ chs.push({ id:v.getInt16(o), len:v.getUint32(o+2) }); o+=6; }
+          o+=4; const key=str(4); const opacity=u[o], clip=u[o+1], flags=u[o+2]; o+=4;
+          const exLen=v.getUint32(o); o+=4; const exEnd=o+exLen;
+          const mLen=v.getUint32(o); o+=4; let mask=null; if(mLen>=16){ mask={ top:v.getInt32(o), left:v.getInt32(o+4), bottom:v.getInt32(o+8), right:v.getInt32(o+12) }; } o+=mLen;
+          o+=4+v.getUint32(o);
+          const nl=u[o]; let name=''; for(let k=0;k<nl;k++) name+=String.fromCharCode(u[o+1+k]); o+=Math.ceil((nl+1)/4)*4;
+          let divider=0;
+          while(o+12<=exEnd){ const sig=str(4); if(sig!=='8BIM'&&sig!=='8B64'){ o-=3; continue; } const k2=str(4); const len=v.getUint32(o); o+=4; const st0=o;
+            if(k2==='luni'){ const n=v.getUint32(o); let x=''; for(let q=0;q<n;q++) x+=String.fromCharCode(v.getUint16(o+4+q*2)); name=x.replace(/\0+$/,''); }
+            if(k2==='lsct'||k2==='lsdk') divider=v.getUint32(o);
+            o=st0+len; }
+          o=exEnd; recs.push({ top, left, bottom, right, chs, key, opacity, clip, flags, name, divider, mask });
+        }
+        for(const r of recs){ const w=r.right-r.left, h=r.bottom-r.top; r.ch={};
+          for(const c of r.chs){ const st0=o;
+            if(c.id>=-1 && w>0 && h>0) r.ch[c.id]=await decodeChannel(u,v,o,c.len,w,h);
+            o=st0+c.len; } }
+        for(const r of recs){
+          if(r.divider) continue;
+          const w=r.right-r.left, h=r.bottom-r.top; let img=null;
+          if(w>0&&h>0){ img=new ImageData(w,h); const d=img.data, R=r.ch[0], G=r.ch[1], B=r.ch[2], A=r.ch[-1];
+            for(let k=0,q=0;k<w*h;k++,q+=4){ d[q]=R?R[k]:0; d[q+1]=G?G[k]:0; d[q+2]=B?B[k]:0; d[q+3]=A?A[k]:255; } }
+          out.push({ name:r.name||'圖層', visible:!(r.flags&2), opacity:r.opacity/255, blend:blendIn(r.key), clip:r.clip===1, alphaLock:!!(r.flags&1), img, x:r.left, y:r.top });
+        }
+      }
+    }
+    if(!out.length){ // 沒有圖層：讀合併影像
+      o=lmEnd; const comp=v.getUint16(o); o+=2; const N=W*H, chans=[];
+      if(comp===1){ const cnt=[]; for(let k=0;k<nch*H;k++){ cnt.push(v.getUint16(o)); o+=2; }
+        for(let c=0;c<nch;c++){ const a=new Uint8Array(N); for(let y=0;y<H;y++){ const n=cnt[c*H+y]; unpackBits(u,o,n,a,y*W,W); o+=n; } chans.push(a); } }
+      else if(comp===0){ for(let c=0;c<nch;c++){ chans.push(u.slice(o,o+N)); o+=N; } }
+      else throw new Error('不支援這種壓縮方式的合併影像');
+      const img=new ImageData(W,H), d=img.data; for(let k=0,q=0;k<N;k++,q+=4){ d[q]=chans[0][k]; d[q+1]=chans[1][k]; d[q+2]=chans[2][k]; d[q+3]=chans[3]?chans[3][k]:255; }
+      out.push({ name:'背景', visible:true, opacity:1, blend:'source-over', img, x:0, y:0 });
+    }
+    await loadDocData({ w:W, h:H, active:out.length-1, layers:out }); clearHist();
+    projHandle=null; setProjName(f.name.replace(/\.psd$/i,'.tcp')); toast(`已匯入 ${f.name}（${out.length} 個圖層）`);
+  }catch(err){ toast('PSD 匯入失敗：'+(err&&err.message||err)); console.warn(err); }
 }
 async function openProject(){
   if(canFS){ try{ const [h]=await window.showOpenFilePicker({ types:TCP_TYPES }); await openProjectFile(await h.getFile(),h); return; }catch(err){ if(err&&err.name==='AbortError') return; } }
@@ -1608,18 +1847,19 @@ async function handleShared(){
   try{ const c=await caches.open('tc-share'); const r=await c.match('shared-file'); if(r){ await pasteImageBlob(await r.blob(),'分享的圖片'); await c.delete('shared-file'); } }catch{}
 }
 if('launchQueue' in window) window.launchQueue.setConsumer(async params=>{ for(const h of params.files||[]){ const f=await h.getFile();
-  if(/\.tcp$/i.test(f.name)) await openProjectFile(f,h); else if(f.type.startsWith('image/')) await pasteImageBlob(f,f.name.replace(/\.[^.]+$/,'').slice(0,30)); } });
+  if(/\.(tcp|psd)$/i.test(f.name)) await openProjectFile(f,/\.tcp$/i.test(f.name)?h:null); else if(f.type.startsWith('image/')) await pasteImageBlob(f,f.name.replace(/\.[^.]+$/,'').slice(0,30)); } });
 function openAbout(){ toast(`天才小畫家 v${APP_VER}　${matchMedia('(display-mode: standalone)').matches?'安裝版':'網頁版'}　${navigator.onLine?'線上':'離線'}`); }
 $('#fileImg').onchange=e=>{ const f=e.target.files[0]; e.target.value=''; if(f) pasteImageBlob(f,f.name.replace(/\.[^.]+$/,'').slice(0,30)); };
 stage.addEventListener('dragover', e => e.preventDefault());
-stage.addEventListener('drop', e => { e.preventDefault(); const f=[...e.dataTransfer.files].find(f=>f.type.startsWith('image/')); if(f) pasteImageBlob(f,f.name.replace(/\.[^.]+$/,'').slice(0,30)); });
+stage.addEventListener('drop', e => { e.preventDefault(); const fs=[...e.dataTransfer.files]; const ps=fs.find(f=>/\.(psd|tcp)$/i.test(f.name)); if(ps) return openProjectFile(ps);
+  const f=fs.find(f=>f.type.startsWith('image/')); if(f) pasteImageBlob(f,f.name.replace(/\.[^.]+$/,'').slice(0,30)); });
 
 // ============ 自動儲存（IndexedDB）============
 let dbP=null, saveT=null, saving=false, loaded=false;
 function idb(){ return dbP || (dbP=new Promise((res,rej)=>{ const r=indexedDB.open('tiancai-sai',1); r.onupgradeneeded=()=>r.result.createObjectStore('kv'); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); })); }
 async function idbSet(k,v){ const db=await idb(); return new Promise((res,rej)=>{ const tx=db.transaction('kv','readwrite'); tx.objectStore('kv').put(v,k); tx.oncomplete=res; tx.onerror=()=>rej(tx.error); }); }
 async function idbGet(k){ const db=await idb(); return new Promise((res,rej)=>{ const r=db.transaction('kv').objectStore('kv').get(k); r.onsuccess=()=>res(r.result); r.onerror=()=>rej(r.error); }); }
-function scheduleSave(){ if(!loaded) return; clearTimeout(saveT); saveT=setTimeout(saveNow,2500); $('#stSave').textContent='● 未儲存'; }
+function scheduleSave(){ if(!loaded||NET.online) return; clearTimeout(saveT); saveT=setTimeout(saveNow,2500); $('#stSave').textContent='● 未儲存'; }
 async function saveNow(){
   if(saving||mode||float){ scheduleSave(); return; } saving=true;
   try{ for(const L of layers) if(L.dirty||!L.blob){ L.dirty=false; L.blob=await new Promise(r=>L.cv.toBlob(r,'image/png')); }
@@ -1632,7 +1872,7 @@ async function loadDocData(d){
   if(float) cancelTransform();
   docW=d.w; docH=d.h; makeBuffers(); layers=[];
   for(const s of d.layers){ const L=makeLayer(s.name); Object.assign(L,{ visible:s.visible!==false, opacity:s.opacity??1, blend:s.blend||'source-over', alphaLock:!!s.alphaLock, clip:!!s.clip });
-    if(s.blob){ const b=await createImageBitmap(s.blob); L.ctx.drawImage(b,0,0); } L.blob=null; L.dirty=true; layers.push(L); thumbQ.add(L); }
+    if(s.blob){ const b=await createImageBitmap(s.blob); L.ctx.drawImage(b,0,0); } if(s.img) L.ctx.putImageData(s.img,s.x|0,s.y|0); L.blob=null; L.dirty=true; layers.push(L); thumbQ.add(L); }
   active=clamp(d.active|0,0,layers.length-1); layerCounter=d.counter||layers.length;
   flushThumbs(); fitView(); renderLayers(); updSym(); navDirty(); scheduleSave();
 }
@@ -1657,10 +1897,11 @@ function statusUI(){
   $('#stHist').textContent=`歷史 ${undoStack.length} 步 · ${(histBytes/1048576).toFixed(0)} MB`;
 }
 function togglePanel(){ if(isMobile()) document.body.classList.toggle('panel'); else { document.body.classList.toggle('focus'); toast(document.body.classList.contains('focus')?'專注模式（Tab 還原）':'面板已還原'); } setTimeout(resizeView,0); }
-function openSettings(){ $('#sFinger').value=SET.finger; $('#sCurve').value=Math.round(SET.curve*100); $('#sCurveV').textContent=SET.curve.toFixed(2);
+function openSettings(){ $('#sGpu').checked=SET.gpu; $('#sGpuSt').textContent=GL.failed?'（此裝置不支援，使用一般模式）':GL.ok?'（運作中）':''; $('#sFinger').value=SET.finger; $('#sCurve').value=Math.round(SET.curve*100); $('#sCurveV').textContent=SET.curve.toFixed(2);
   $('#sMinP').value=Math.round(SET.minP*100); $('#sMinPV').textContent=Math.round(SET.minP*100)+'%'; $('#setDlg').showModal(); }
 $('#sFinger').onchange=e=>{ SET.finger=e.target.value; saveCfg(); };
 $('#sCurve').oninput=e=>{ SET.curve=e.target.value/100; $('#sCurveV').textContent=SET.curve.toFixed(2); saveCfg(); };
+$('#sGpu').onchange=e=>{ SET.gpu=e.target.checked; if(!SET.gpu){ GL.ok=false; } saveCfg(); };
 $('#sMinP').oninput=e=>{ SET.minP=e.target.value/100; $('#sMinPV').textContent=e.target.value+'%'; saveCfg(); };
 const KEYS=[['空白鍵＋拖曳','移動畫布'],['Alt＋空白鍵＋拖曳','旋轉畫布'],['Ctrl＋空白鍵＋拖曳','縮放'],['右鍵（或筆的側鍵）','快捷輪盤：按住滑到工具再放開，或點一下再選'],['Alt（按住）','暫時滴管'],['滾輪 / Alt＋滾輪','縮放 / 旋轉'],
   ['Delete / End / Home','向左轉 / 向右轉 / 歸零'],['F','左右翻轉檢視'],['0 / 1 / + / -','符合視窗 / 100% / 放大 / 縮小'],['[ ]','筆刷尺寸'],['X / D','交換前後景色 / 重設黑白'],
@@ -1742,13 +1983,14 @@ const IC = {
   dots:'<circle cx="5" cy="12" r="1.2" fill="currentColor"/><circle cx="10" cy="12" r="2" fill="currentColor"/><circle cx="17" cy="12" r="3.6" fill="currentColor"/>',
   clock:'<circle cx="12" cy="12" r="8.6"/><path d="M12 7.5V12l3 2"/><path d="M3.2 9.5A9 9 0 0 1 6 5" opacity=".5"/>',
   image:'<rect x="3" y="4.5" width="18" height="15" rx="2"/><circle cx="8.5" cy="9.5" r="1.8"/><path d="M3.5 17l5-5 4 4 2.5-2.5 5.5 5"/>',
+  net:'<circle cx="6" cy="17" r="2.6"/><circle cx="18" cy="17" r="2.6"/><circle cx="12" cy="6" r="2.6"/><path d="M7.6 14.8l3-6.4M16.4 14.8l-3-6.4M8.8 17h6.4"/>',
   chev:'<path d="M6 9l6 6 6-6"/>', close:'<path d="M6 6l12 12M18 6L6 18"/>',
 };
 const svg = n => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${IC[n]||''}</svg>`;
 function paintIcons(root=document){ for(const el of root.querySelectorAll('[data-ic]')){ el.innerHTML=svg(el.dataset.ic)+(el.dataset.lb?`<span>${el.dataset.lb}</span>`:''); } }
 
 // ============ 工作桌：面板停靠 ============
-const PANELS = { nav:['導覽器','compass'], layer:['圖層','layers'], color:['顏色','palette'], tools:['工具','toolbox'], opts:['工具設定','sliders'], sizes:['筆刷尺寸','dots'], history:['歷史紀錄','clock'], ref:['參考圖','image'] };
+const PANELS = { nav:['導覽器','compass'], layer:['圖層','layers'], color:['顏色','palette'], tools:['工具','toolbox'], opts:['工具設定','sliders'], sizes:['筆刷尺寸','dots'], history:['歷史紀錄','clock'], ref:['參考圖','image'], net:['連線','net'] };
 const PIDS = Object.keys(PANELS);
 const PRESETS_LAY = {
   sai:    { name:'SAI 經典（左側雙欄）', L:[['nav','layer'],['color','tools','opts','sizes']], R:[], w:{ L:[258,258], R:[] }, float:{}, hidden:['history','ref'] },
@@ -1827,8 +2069,8 @@ function dropTo(id,t){
 }
 function hidePanel(id){ removeId(id); LAY.hidden.push(id); applyLayout(); saveLayout(); }
 function showPanel(id){ removeId(id);
-  const side=LAY.R.length?'R':LAY.L.length?'L':null;
-  if(side){ const cols=LAY[side]; (side==='R'?cols[0]:cols[cols.length-1]).push(id); } else LAY.float[id]={ x:innerWidth/2-130, y:120, w:260 };
+  const r=$('#stage').getBoundingClientRect(), n=Object.keys(LAY.float).length;
+  LAY.float[id]={ x:Math.max(10,r.right-300-n*24), y:r.top+50+n*24, w:id==='net'?290:260 };
   applyLayout(); saveLayout(); }
 function usePreset(k){ LAY=JSON.parse(JSON.stringify(PRESETS_LAY[k])); document.body.classList.remove('focus'); applyLayout(); saveLayout(); toast('版面：'+PRESETS_LAY[k].name); }
 let layT=null;
@@ -1942,6 +2184,291 @@ refCv.addEventListener('pointerdown', e=>{ refCv.setPointerCapture(e.pointerId);
 refCv.addEventListener('pointermove', e=>{ if(refCv._d) refPick(e); });
 refCv.addEventListener('pointerup', ()=>refCv._d=false);
 
+// ============ 連線共畫（Supabase Realtime Broadcast + Presence）============
+// 同步方式：每人畫自己的圖層；每次落筆完成後，把「改到的那一塊」編成 PNG 廣播給大家。
+// 所有人收到的是同一份像素，筆刷引擎、GPU 與否都不影響結果；畫的過程另外送輕量的軌跡預覽。
+const NET={ online:false, ready:false, sb:null, ch:null, code:null, hostId:null, players:{}, scores:{}, cfg:{ url:'', key:'' }, tx:0, rx:0, previews:{}, rxBuf:{}, pending:0, pvOut:null, pvT:null, joinAt:0 };
+const myNetId=(()=>{ try{ let v=sessionStorage.getItem('tc_nid'); if(!v){ v=Math.random().toString(36).slice(2,10); sessionStorage.setItem('tc_nid',v); } return v; }catch{ return Math.random().toString(36).slice(2,10); } })();
+let myNick='';
+try{ Object.assign(NET.cfg, JSON.parse(localStorage.getItem('tcs_net')||'{}')); myNick=localStorage.getItem('tcs_nick')||''; }catch{}
+const NET_CH='tcsai-', NET_CHUNK=180000;
+const isNetHost=()=>NET.online && NET.hostId===myNetId;
+const netRandCode=()=>String(Math.floor(1000+Math.random()*9000));
+const nclean=s=>String(s||'').replace(/[\u0000-\u001f]/g,'').trim();
+const nnorm=s=>nclean(s).replace(/\s/g,'').toLowerCase();
+const npname=id=>(NET.players[id]&&NET.players[id].name)||'???';
+function loadSupabase(){
+  if(window.supabase && window.supabase.createClient) return Promise.resolve();
+  return new Promise((res,rej)=>{ const sc=document.createElement('script'); sc.src='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.js';
+    sc.onload=()=>res(); sc.onerror=()=>rej(new Error('無法載入 Supabase 套件（需要網路）')); document.head.appendChild(sc); });
+}
+function nsend(m){ if(!NET.ch) return; NET.tx++; NET.ch.send({ type:'broadcast', event:'m', payload:{ ...m, f:myNetId } }); netStats(); }
+function nto(id,m){ if(id===myNetId) netApply({ ...m, f:myNetId }); else nsend({ ...m, to:id }); }
+function nall(m){ netApply({ ...m, f:myNetId }); nsend(m); }
+function ntoHost(m){ if(isNetHost()) netHost({ ...m, f:myNetId }); else nsend({ ...m, hx:1 }); }
+function netOnMsg(m){ NET.rx++; netStats(); if(m.to && m.to!==myNetId) return; if(m.hx){ if(isNetHost()) netHost(m); return; } netApply(m); }
+
+// ---- 圖層身分 ----
+const nidOf = L => L.nid || (L.nid='l'+myNetId+'_'+L.id);
+const layerByNid = nid => layers.find(L=>L.nid===nid);
+const layerMeta = L => ({ nid:nidOf(L), name:L.name, owner:L.owner||null, blend:L.blend, opacity:L.opacity, visible:L.visible, clip:L.clip, alphaLock:L.alphaLock });
+const isMine = L => !NET.online || L.owner===myNetId;
+function ensureMyLayer(){
+  let i=layers.findIndex(L=>L.owner===myNetId && L.nid==='u_'+myNetId);
+  if(i<0 && curLayer() && curLayer().owner===myNetId && active>0) i=active;
+  if(i<0) i=layers.findIndex((L,k)=>L.owner===myNetId && k>0);
+  if(i<0) i=layers.findIndex(L=>L.owner===myNetId);
+  if(i<0){ const L=makeLayer(myNick||'我'); L.nid='u_'+myNetId; L.owner=myNetId; layers.push(L); i=layers.length-1; nsend({ t:'layer', meta:layerMeta(L) }); }
+  active=i; renderLayers(); req(); navDirty();
+}
+function netBlock(){ if(NET.online){ toast('連線中只能編輯自己的圖層（新增、刪除、合併、貼上已停用）'); return true; } return false; }
+
+// ---- 連線 / 離開 ----
+async function netConnect(code,creating){
+  if(inFrame) return toast('在 Claude 頁面中無法連線，請從 GitHub Pages 開啟');
+  if(!NET.cfg.url||!NET.cfg.key){ netUI(); return toast('請先填入 Supabase 設定'); }
+  myNick=nclean($('#netNick').value).slice(0,12); if(!myNick) return toast('先輸入暱稱');
+  try{ localStorage.setItem('tcs_nick',myNick); }catch{}
+  try{ await loadSupabase(); }catch(e){ return toast(e.message); }
+  if(!NET.sb) NET.sb=window.supabase.createClient(NET.cfg.url,NET.cfg.key,{ realtime:{ params:{ eventsPerSecond:40 } } });
+  if(float) commitTransform();
+  if(saveT){ clearTimeout(saveT); await saveNow(); }
+  NET.joinAt=Date.now(); netState('連線中…');
+  const ch=NET.sb.channel(NET_CH+code,{ config:{ broadcast:{ self:false }, presence:{ key:myNetId } } }); NET.ch=ch;
+  ch.on('broadcast',{ event:'m' },({ payload })=>netOnMsg(payload));
+  ch.on('presence',{ event:'sync' },netPresence);
+  let done=false;
+  ch.subscribe(stt=>{
+    if(stt==='SUBSCRIBED' && !done){ done=true;
+      setTimeout(async ()=>{
+        const others=Object.keys(ch.presenceState()).filter(k=>k!==myNetId).length;
+        if(creating && others){ try{ await NET.sb.removeChannel(ch); }catch{} NET.ch=null; return netConnect(netRandCode(),true); }
+        if(!creating && !others){ try{ await NET.sb.removeChannel(ch); }catch{} NET.ch=null; netState(''); return toast('找不到這個房間（房號錯誤，或房主已離開）'); }
+        NET.online=true; NET.code=code; NET.scores={}; NG=ngEmpty(); NET.previews={};
+        await ch.track({ n:myNick, at:NET.joinAt });
+        if(creating){ for(const L of layers){ nidOf(L); L.owner=myNetId; } NET.ready=true; ensureMyLayer(); netChat(null,`房間 ${code} 已建立，把房號或邀請連結傳給朋友`,'sys'); }
+        else { NET.ready=false; netChat(null,'同步畫布中…','sys'); nsend({ t:'req', hx:1 }); }
+        netState(NET.ready?'已連線':'同步中…'); netUI(); renderLayers();
+        history.replaceState(null,'',location.pathname+'?room='+code);
+      },1200);
+    } else if(stt==='CHANNEL_ERROR'||stt==='TIMED_OUT') netState('連線錯誤，重試中…');
+    else if(stt==='CLOSED' && NET.online) netState('已斷線');
+  });
+}
+async function netLeave(){
+  if(!NET.ch) return;
+  if(await ask('要先把房間裡的畫作存成專案檔嗎？離開後會載回你自己原本的作品。','離開房間','先存檔')) await saveProject(true);
+  if(isNetHost() && NG.active) netEndGame();
+  netPvEnd(); try{ await NET.sb.removeChannel(NET.ch); }catch{}
+  NET.ch=null; NET.online=false; NET.ready=false; NET.previews={}; NET.players={}; NG=ngEmpty(); clearTimeout(HG.timer); clearTimeout(HG.hintTimer);
+  history.replaceState(null,'',location.pathname);
+  const ok=await loadAuto(); if(!ok) newDoc(2048,1536,true); clearHist();
+  netState(''); netUI(); netBanner(); toast('已離開房間');
+}
+
+// ---- 送出像素 ----
+function blobB64(b){ return new Promise(r=>{ const f=new FileReader(); f.onload=()=>r(String(f.result).split(',')[1]); f.readAsDataURL(b); }); }
+let pxSeq=0;
+async function netSendPixels(L,x,y,w,h,to,full){
+  if(!NET.ch) return;
+  const nid=nidOf(L);
+  if(full){ const b=contentBox(L); if(!b){ const m={ t:'px', nid, full:1, empty:1 }; to?nto(to,m):nsend(m); return; } x=b.x; y=b.y; w=b.w; h=b.h; }
+  if(w<=0||h<=0) return;
+  const c=mkCanvas(w,h); ctxOf(c).drawImage(L.cv,x,y,w,h,0,0,w,h);
+  const blob=await new Promise(r=>c.toBlob(r,'image/png')); const d=await blobB64(blob);
+  const pid=myNetId+'_'+(++pxSeq), n=Math.max(1,Math.ceil(d.length/NET_CHUNK));
+  for(let i=0;i<n;i++){ const m={ t:'px', nid, pid, x, y, w, h, i, n, full:full?1:0, d:d.slice(i*NET_CHUNK,(i+1)*NET_CHUNK) }; to?nto(to,m):nsend(m); }
+}
+function netOp(o){
+  if(!NET.online||!NET.ready||!o) return;
+  if(o.t==='group'){ o.ops.forEach(netOp); return; }
+  if(o.t==='px' && o.L.owner===myNetId && layers.includes(o.L)) netSendPixels(o.L,o.x,o.y,o.before.width,o.before.height);
+}
+function netLayerProp(L){ if(NET.online && L && L.owner===myNetId) nsend({ t:'lprop', meta:layerMeta(L) }); }
+
+// ---- 筆畫預覽（畫的過程中先給別人看大概的線）----
+function netPvStart(p,T){ if(!NET.online||!NET.ready) return; NET.pvOut={ id:Math.random().toString(36).slice(2,7), pts:[[Math.round(p.x),Math.round(p.y)]], c:fgHex, s:T.size, er:T.erase?1:0, a:T.opacity }; netPvSend(true); clearInterval(NET.pvT); NET.pvT=setInterval(()=>netPvSend(false),160); }
+function netPvAdd(p){ const o=NET.pvOut; if(!o) return; const l=o.pts[o.pts.length-1]; if(!l||Math.hypot(p.x-l[0],p.y-l[1])>3) o.pts.push([Math.round(p.x),Math.round(p.y)]); }
+function netPvSend(first){ const o=NET.pvOut; if(!o) return; if(!first && o.pts.length<2) return; nsend({ t:'pv', id:o.id, c:o.c, s:o.s, er:o.er, a:o.a, pts:o.pts, first:first?1:0 }); o.pts=o.pts.slice(-1); }
+function netPvEnd(){ clearInterval(NET.pvT); if(NET.pvOut){ netPvSend(false); NET.pvOut=null; } }
+function drawPreviews(c){
+  for(const id in NET.previews){ const v=NET.previews[id]; if(!v.pts.length) continue;
+    c.save(); c.globalAlpha=v.er?.45:.85*v.a; c.strokeStyle=v.er?'#ffffff':v.c; c.lineWidth=v.s; c.lineCap='round'; c.lineJoin='round';
+    c.beginPath(); v.pts.forEach(([x,y],i)=>i?c.lineTo(x,y):c.moveTo(x,y)); if(v.pts.length===1) c.lineTo(v.pts[0][0]+.01,v.pts[0][1]); c.stroke(); c.restore(); }
+}
+
+// ---- 收訊 ----
+async function netApply(m){
+  switch(m.t){
+    case 'doc': {
+      if(NET.ready) return;
+      docW=m.w; docH=m.h; makeBuffers(); layers=[];
+      for(const s of m.layers){ const L=makeLayer(s.name); Object.assign(L,{ nid:s.nid, owner:s.owner, blend:s.blend, opacity:s.opacity, visible:s.visible, clip:s.clip, alphaLock:s.alphaLock }); layers.push(L); }
+      active=Math.max(0,layers.length-1); NET.pending=m.layers.length; NET.scores=m.scores||{};
+      if(m.game && m.game.active) NG=Object.assign(ngEmpty(),m.game,{ endAt:m.game.rem?Date.now()+m.game.rem:0, word:'' });
+      clearHist(); fitView(); renderLayers(); updSym(); navDirty(); netBanner();
+      if(!NET.pending) netReady();
+      break; }
+    case 'px': {
+      const L=layerByNid(m.nid); if(!L) return;
+      if(m.empty){ L.ctx.clearRect(0,0,docW,docH); netPxDone(L,m); return; }
+      const b=NET.rxBuf[m.pid]||(NET.rxBuf[m.pid]={ parts:[], got:0 }); if(b.parts[m.i]===undefined){ b.parts[m.i]=m.d; b.got++; }
+      if(b.got<m.n) return; delete NET.rxBuf[m.pid];
+      try{ const bin=atob(b.parts.join('')), a=new Uint8Array(bin.length); for(let i=0;i<bin.length;i++) a[i]=bin.charCodeAt(i);
+        const bmp=await createImageBitmap(new Blob([a],{ type:'image/png' }));
+        if(m.full) L.ctx.clearRect(0,0,docW,docH); else L.ctx.clearRect(m.x,m.y,m.w,m.h);
+        L.ctx.drawImage(bmp,m.x,m.y); }catch(err){ console.warn('像素同步失敗',err); }
+      netPxDone(L,m); break; }
+    case 'layer': { if(layerByNid(m.meta.nid)) return; const L=makeLayer(m.meta.name); Object.assign(L,m.meta); const cur=curLayer(); layers.push(L); active=layers.indexOf(cur); renderLayers(); req(); navDirty(); break; }
+    case 'lprop': { const L=layerByNid(m.meta.nid); if(!L||L.owner!==m.f) return; Object.assign(L,{ name:m.meta.name, blend:m.meta.blend, opacity:m.meta.opacity, clip:m.meta.clip, alphaLock:m.meta.alphaLock }); renderLayers(); req(); navDirty(); break; }
+    case 'pv': { if(m.f===myNetId) return; const v=NET.previews[m.f]; if(m.first||!v||v.id!==m.id) NET.previews[m.f]={ id:m.id, c:m.c, s:m.s, er:m.er, a:m.a, pts:[...m.pts] }; else v.pts.push(...m.pts); req(); break; }
+    case 'chat': netChat(m.n,m.x,m.k); break;
+    case 'sc': NET.scores=m.scores; netPlayersUI(); break;
+    case 'gclear': for(let i=1;i<layers.length;i++){ layers[i].ctx.clearRect(0,0,docW,docH); thumbQ.add(layers[i]); } flushThumbs(); NET.previews={}; clearHist(); req(); navDirty(); break;
+    case 'gstart': NG=Object.assign(ngEmpty(),{ active:true, order:m.order, dur:m.dur, total:m.order.length }); netChat(null,'🎮 你畫我猜開始！','sys'); netBanner(); netPlayersUI(); netUI(); break;
+    case 'round': NG={ active:true, drawer:m.drawer, hint:m.hint, endAt:Date.now()+m.rem, round:m.idx+1, total:m.order.length, word:'', order:m.order, idx:m.idx, dur:m.dur };
+      netChat(null,`第 ${NG.round}/${NG.total} 回合：${npname(m.drawer)} 來畫`,'sys'); netBanner(); netPlayersUI();
+      if(m.drawer===myNetId){ ensureMyLayer(); if(!BRUSHES_OK.includes(kindOf(tool))) setTool('pen'); } break;
+    case 'word': NG.word=m.w; netBanner(); break;
+    case 'hint': NG.hint=m.h2; netBanner(); break;
+    case 'rend': netChat(null,m.w?`${m.why}！答案是「${m.w}」`:m.why,'ok'); NG.drawer=null; NG.endAt=0; NG.word=''; netBanner(); netPlayersUI(); break;
+    case 'gend': { const rank=Object.keys(NET.players).sort((a,b)=>(NET.scores[b]||0)-(NET.scores[a]||0)).map((id,i)=>`${i+1}. ${npname(id)} ${NET.scores[id]||0}`).join('　');
+      NG=ngEmpty(); netChat(null,'🏆 遊戲結束　'+rank,'ok'); netBanner(); netPlayersUI(); netUI(); break; }
+  }
+}
+const BRUSHES_OK=['paint','mix','smudge','blur','shape','fill'];
+function netPxDone(L,m){
+  thumbQ.add(L); if(!thumbT) thumbT=setTimeout(flushThumbs,300); navDirty(); req();
+  if(m.f && NET.previews[m.f] && !m.full) delete NET.previews[m.f];
+  if(!NET.ready && m.full){ NET.pending--; if(NET.pending<=0) netReady(); }
+}
+function netReady(){ NET.ready=true; ensureMyLayer(); netState('已連線'); netChat(null,'畫布同步完成，可以開始畫了','sys'); netUI(); }
+
+// ---- 房主處理 ----
+function netHost(m){
+  const from=m.f;
+  switch(m.t){
+    case 'req': (async()=>{ nto(from,{ t:'doc', w:docW, h:docH, layers:layers.map(layerMeta), scores:NET.scores,
+        game:NG.active?{ active:true, drawer:NG.drawer, hint:NG.hint, round:NG.round, total:NG.total, order:NG.order, idx:NG.idx, dur:NG.dur, rem:NG.endAt?Math.max(0,NG.endAt-Date.now()):0 }:null });
+      for(const L of layers) await netSendPixels(L,0,0,docW,docH,from,true); })(); break;
+    case 'gchat': {
+      const x=nclean(m.x).slice(0,100); if(!x) return; const n=npname(from);
+      if(NG.active && NG.drawer && HG.word){
+        if(from===NG.drawer){ if(nnorm(x).includes(nnorm(HG.word))) return nto(from,{ t:'chat', k:'sys', x:'畫家不能說出答案' }); }
+        else if(HG.guessed.has(from)){ for(const id of [NG.drawer,...HG.guessed]) nto(id,{ t:'chat', k:'g', n, x }); return; }
+        else if(nnorm(x)===nnorm(HG.word)) return netCorrect(from);
+      }
+      nall({ t:'chat', n, x }); break; }
+  }
+}
+
+// ---- 你畫我猜（房主端）----
+const NET_WORDS=('蘋果 香蕉 西瓜 鳳梨 珍珠奶茶 雞排 滷肉飯 小籠包 臭豆腐 便當 漢堡 披薩 冰淇淋 蛋糕 甜甜圈 貓 狗 兔子 長頸鹿 大象 企鵝 恐龍 章魚 蝸牛 蜘蛛 蝴蝶 烏龜 鯊魚 獅子 熊貓 猴子 公雞 '+
+ '機車 公車 腳踏車 飛機 火車 高鐵 輪船 潛水艇 火箭 直升機 卡車 紅綠燈 電線桿 路燈 房子 摩天輪 溜滑梯 帳篷 雨傘 眼鏡 手機 電腦 吉他 鋼琴 耳機 相機 時鐘 鑰匙 剪刀 牙刷 馬桶 枕頭 沙發 冰箱 電風扇 冷氣 燈泡 插座 電池 '+
+ '閃電 彩虹 太陽 月亮 星星 雪人 火山 瀑布 颱風 聖誕樹 南瓜燈 紅包 鞭炮 釣魚 游泳 跳繩 拔河 打瞌睡 自拍 外星人 機器人 殭屍 海盜 忍者 魔法師 超人 安全帽 梯子 槌子 螺絲起子').split(' ');
+const ngEmpty=()=>({ active:false, drawer:null, hint:'', endAt:0, round:0, total:0, word:'', order:[], idx:-1, dur:80000 });
+let NG=ngEmpty();
+const HG={ word:'', guessed:new Set(), used:new Set(), timer:null, hintTimer:null, start:0, revealed:new Set(), custom:[], only:false };
+function netStartGame(){
+  if(!isNetHost()) return; const ids=Object.keys(NET.players); if(ids.length<2) return toast('至少要 2 個人才能玩');
+  const raw=$('#ngWords').value; try{ localStorage.setItem('tcs_words',raw); }catch{}
+  HG.custom=[...new Set(raw.split(/[\s,，、]+/).map(s=>s.trim()).filter(Boolean))]; HG.only=$('#ngOnly').checked&&HG.custom.length>0; HG.used.clear();
+  const rounds=+$('#ngRounds').value, order=[]; for(let r=0;r<rounds;r++) order.push(...ids.slice().sort(()=>Math.random()-.5));
+  NET.scores={}; ids.forEach(id=>NET.scores[id]=0); nall({ t:'sc', scores:NET.scores });
+  nall({ t:'gstart', order, dur:+$('#ngSec').value*1000 }); netNextRound();
+}
+const netPickWord=()=>{ const pool=HG.only?HG.custom:HG.custom.concat(NET_WORDS); let fresh=pool.filter(w=>!HG.used.has(w)); if(!fresh.length){ HG.used.clear(); fresh=pool; } const w=fresh[Math.floor(Math.random()*fresh.length)]; HG.used.add(w); return w; };
+const netHint=()=>[...HG.word].map((c,i)=>HG.revealed.has(i)?c:'＿').join(' ');
+function netNextRound(){
+  clearTimeout(HG.timer); clearTimeout(HG.hintTimer); if(!isNetHost()||!NG.active) return;
+  let idx=NG.idx+1; while(idx<NG.order.length && !NET.players[NG.order[idx]]) idx++;
+  if(idx>=NG.order.length || Object.keys(NET.players).length<2) return netEndGame();
+  const d=NG.order[idx]; HG.word=netPickWord(); HG.guessed=new Set(); HG.revealed=new Set(); HG.start=Date.now();
+  nall({ t:'gclear' }); nall({ t:'round', drawer:d, hint:netHint(), rem:NG.dur, order:NG.order, idx, dur:NG.dur }); nto(d,{ t:'word', w:HG.word });
+  HG.timer=setTimeout(()=>netEndRound('時間到'),NG.dur);
+  HG.hintTimer=setTimeout(()=>{ const n=[...HG.word].length; if(n<2) return; HG.revealed.add(Math.floor(Math.random()*n)); nall({ t:'hint', h2:netHint() }); },NG.dur*.5);
+}
+function netCorrect(from){
+  const remain=Math.max(0,HG.start+NG.dur-Date.now()), pts=10+Math.round(remain/NG.dur*90);
+  NET.scores[from]=(NET.scores[from]||0)+pts; if(NET.players[NG.drawer]) NET.scores[NG.drawer]=(NET.scores[NG.drawer]||0)+10;
+  HG.guessed.add(from); nall({ t:'chat', k:'ok', x:`✅ ${npname(from)} 猜中了！+${pts}` }); nall({ t:'sc', scores:NET.scores }); nto(from,{ t:'word', w:HG.word }); netCheckAll();
+}
+function netCheckAll(){ if(!HG.word) return; const g=Object.keys(NET.players).filter(id=>id!==NG.drawer); if(g.length && g.every(id=>HG.guessed.has(id))) netEndRound('全員猜中'); }
+function netEndRound(why,w){ clearTimeout(HG.timer); clearTimeout(HG.hintTimer); nall({ t:'rend', w:w===undefined?HG.word:w, why }); HG.word=''; HG.timer=setTimeout(netNextRound,4000); }
+function netEndGame(){ clearTimeout(HG.timer); clearTimeout(HG.hintTimer); HG.word=''; nall({ t:'gend' }); }
+function netTakeOver(){ netChat(null,'👑 你成為新房主','sys'); if(!NG.active) return; clearTimeout(HG.timer); if(NG.drawer) netEndRound('房主離線，本回合作廢',''); else HG.timer=setTimeout(netNextRound,2000); }
+function netPresence(){
+  const s=NET.ch.presenceState(), prev=NET.players; NET.players={};
+  for(const k in s){ const m=s[k][0]; if(m) NET.players[k]={ name:m.n, at:m.at }; }
+  for(const id in prev) if(!NET.players[id]){ netChat(null,`${prev[id].name} 離開了`,'sys'); delete NET.previews[id]; }
+  for(const id in NET.players) if(!prev[id] && id!==myNetId && Object.keys(prev).length) netChat(null,`${NET.players[id].name} 加入了`,'sys');
+  const ids=Object.keys(NET.players).sort((a,b)=>(NET.players[a].at-NET.players[b].at)||(a<b?-1:1));
+  const was=NET.hostId; NET.hostId=ids[0]||null;
+  if(NET.hostId===myNetId && was && was!==myNetId && !NET.players[was]) netTakeOver();
+  if(isNetHost() && NG.active){ if(NG.drawer && !NET.players[NG.drawer] && HG.word) netEndRound('畫家離線'); else netCheckAll(); }
+  netUI(); req();
+}
+function netCanPaint(){
+  if(!NET.online) return true;
+  if(!NET.ready){ toast('畫布同步中，請稍候'); return false; }
+  if(NG.active && NG.drawer!==myNetId){ toast(NG.drawer?`現在輪到 ${npname(NG.drawer)} 畫`:'下一回合準備中'); return false; }
+  if(curLayer().owner!==myNetId){ const i=layers.findIndex(L=>L.owner===myNetId); if(i<0) ensureMyLayer(); else { active=i; renderLayers(); } toast('已切換到你的圖層'); }
+  return true;
+}
+
+// ---- 連線面板 UI ----
+function netState(s){ const e=$('#netState'); if(e) e.textContent=s; }
+function netStats(){ const e=$('#netStats'); if(e) e.textContent=`送出 ${NET.tx}・收到 ${NET.rx} 則`; }
+function netChat(n,x,k){
+  const box=$('#netChatLog'); if(!box) return; const d=document.createElement('div'); if(k) d.className='nc-'+k;
+  if(n && k!=='sys' && k!=='ok'){ const s=document.createElement('b'); s.textContent=n+'：'; d.appendChild(s); }
+  d.appendChild(document.createTextNode(x)); box.appendChild(d); while(box.children.length>200) box.firstChild.remove(); box.scrollTop=box.scrollHeight;
+  if(LAY.hidden.includes('net') && k!=='sys') toast((n?n+'：':'')+x);
+}
+function netPlayersUI(){
+  const box=$('#netPlayers'); if(!box) return; box.innerHTML='';
+  for(const id of Object.keys(NET.players).sort((a,b)=>(NET.scores[b]||0)-(NET.scores[a]||0))){
+    const d=document.createElement('div'); d.className='np'+(id===myNetId?' me':'');
+    const a=document.createElement('span'); a.textContent=(NG.drawer===id?'🖌 ':'')+NET.players[id].name+(id===NET.hostId?' 👑':'');
+    const b=document.createElement('span'); b.textContent=NG.active||NET.scores[id]?(NET.scores[id]||0):''; d.append(a,b); box.appendChild(d); }
+}
+function netUI(){
+  const cfgd=!!(NET.cfg.url&&NET.cfg.key);
+  $('#netCfg').style.display=cfgd&&!$('#netCfg').dataset.open?'none':'';
+  $('#netLobby').style.display=cfgd&&!NET.online?'':'none';
+  $('#netRoom').style.display=NET.online?'':'none';
+  $('#netFrameNote').style.display=inFrame?'':'none';
+  if(NET.online){ $('#netCode').textContent=NET.code; $('#netHostCtl').style.display=isNetHost()?'':'none';
+    $('#ngStart').style.display=NG.active?'none':''; $('#ngStop').style.display=NG.active?'':'none'; }
+  netPlayersUI(); netStats();
+}
+function netBanner(){
+  const bn=$('#netBanner'), t=$('#netBannerTxt'); if(!NG.active){ bn.style.display='none'; return; }
+  bn.style.display='block'; t.textContent=''; const b=document.createElement('b');
+  if(!NG.drawer) t.textContent='下一回合準備中…';
+  else if(NG.drawer===myNetId){ t.append('你來畫：'); b.textContent=NG.word; t.append(b); }
+  else if(NG.word){ t.append('你猜中了：'); b.textContent=NG.word; t.append(b); }
+  else { t.append(npname(NG.drawer)+' 在畫　'); b.textContent=NG.hint; t.append(b); }
+}
+setInterval(()=>{ const e=$('#netTimer'); if(e) e.textContent=NG.active&&NG.endAt?Math.max(0,Math.ceil((NG.endAt-Date.now())/1000))+'s':''; },250);
+function netInitUI(){
+  $('#netUrl').value=NET.cfg.url; $('#netKey').value=NET.cfg.key; $('#netNick').value=myNick;
+  try{ $('#ngWords').value=localStorage.getItem('tcs_words')||''; }catch{}
+  const q=new URLSearchParams(location.search).get('room'); if(q && /^\d{4}$/.test(q)){ $('#netCodeIn').value=q; if(LAY.hidden.includes('net')) showPanel('net'); }
+  $('#netCfgSave').onclick=()=>{ NET.cfg.url=$('#netUrl').value.trim().replace(/\/+$/,''); NET.cfg.key=$('#netKey').value.trim();
+    try{ localStorage.setItem('tcs_net',JSON.stringify(NET.cfg)); }catch{} delete $('#netCfg').dataset.open; NET.sb=null; netUI(); toast('已儲存連線設定'); };
+  $('#netCfgEdit').onclick=()=>{ $('#netCfg').dataset.open='1'; netUI(); };
+  $('#netHost').onclick=()=>netConnect(netRandCode(),true);
+  $('#netJoin').onclick=()=>{ const c=$('#netCodeIn').value.trim(); if(!/^\d{4}$/.test(c)) return toast('房號是 4 位數字'); netConnect(c,false); };
+  $('#netLeave').onclick=netLeave;
+  $('#netCopy').onclick=async()=>{ const url=location.origin+location.pathname+'?room='+NET.code;
+    try{ if(navigator.share) await navigator.share({ title:'天才小畫家', text:'一起來畫畫！房號 '+NET.code, url }); else { await navigator.clipboard.writeText(url); toast('已複製邀請連結'); } }catch{} };
+  $('#netChatF').onsubmit=e=>{ e.preventDefault(); const x=nclean($('#netChatIn').value).slice(0,100); $('#netChatIn').value=''; if(!x||!NET.online) return;
+    if(NG.active) ntoHost({ t:'gchat', x }); else nall({ t:'chat', n:myNick, x }); };
+  $('#ngStart').onclick=netStartGame; $('#ngStop').onclick=()=>{ if(isNetHost()) netEndGame(); };
+  netUI();
+}
+
 // ============ 啟動 ============
 (async () => {
   paintIcons(); buildPanelChrome(); loadLayout(); applyLayout(); matchMedia('(max-width:820px)').addEventListener('change',applyLayout);
@@ -1952,9 +2479,9 @@ refCv.addEventListener('pointerup', ()=>refCv._d=false);
   $('#fgChip').style.background=fgHex; $('#bgChip').style.background=bgHex; drawWheel(); colorSliders(); $('#hexIn').value=fgHex;
   resizeView();
   if(!(await loadAuto())) newDoc(docW,docH,true);
-  updSym(); setTool(tool); updSelBtns(); updHist(); loaded=true; handleShared();
+  updSym(); setTool(tool); updSelBtns(); updHist(); loaded=true; handleShared(); netInitUI();
   if(layers.some(L=>!L.blob)) scheduleSave();
-  window.__tc={ get layers(){return layers;}, get active(){return active;}, undoStack, get hasSel(){return hasSel;}, get float(){return float;}, get fgHex(){return fgHex;}, view, docSize:()=>[docW,docH], setFgHex, setTool };
+  window.__tc={ get net(){return { online:NET.online, ready:NET.ready, pending:NET.pending, host:NET.hostId, me:myNetId, rxBuf:Object.keys(NET.rxBuf).length };}, get layers(){return layers;}, get active(){return active;}, undoStack, get hasSel(){return hasSel;}, get float(){return float;}, get fgHex(){return fgHex;}, view, docSize:()=>[docW,docH], setFgHex, setTool };
 })();
 }
 </script>
