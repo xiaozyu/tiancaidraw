@@ -12,16 +12,16 @@
   "navigationDividerColorDark": "#1E1F22",
   "backgroundColor": "#1E1F22",
   "enableNotifications": false,
-  "startUrl": "/tiancai-draw/",
-  "iconUrl": "https://xiaozyu.github.io/tiancai-draw/icons/icon-512.png",
-  "maskableIconUrl": "https://xiaozyu.github.io/tiancai-draw/icons/maskable-512.png",
+  "startUrl": "/tiancaidraw/",
+  "iconUrl": "https://xiaozyu.github.io/tiancaidraw/icons/icon-512.png",
+  "maskableIconUrl": "https://xiaozyu.github.io/tiancaidraw/icons/maskable-512.png",
   "splashScreenFadeOutDuration": 300,
   "signingKey": { "path": "./android.keystore", "alias": "tiancai" },
   "appVersionName": "2.0.0",
   "appVersionCode": 1,
   "shortcuts": [],
   "generatorApp": "bubblewrap-cli",
-  "webManifestUrl": "https://xiaozyu.github.io/tiancai-draw/manifest.webmanifest",
+  "webManifestUrl": "https://xiaozyu.github.io/tiancaidraw/manifest.webmanifest",
   "fallbackType": "customtabs",
   "features": {},
   "alphaDependencies": { "enabled": false },
@@ -29,5 +29,5 @@
   "isChromeOSOnly": false,
   "isMetaQuest": false,
   "minSdkVersion": 21,
-  "fullScopeUrl": "https://xiaozyu.github.io/tiancai-draw/"
+  "fullScopeUrl": "https://xiaozyu.github.io/tiancaidraw/"
 }

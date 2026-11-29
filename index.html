@@ -1691,7 +1691,7 @@ function exportPNG(layerOnly){
     $('#expDlg').showModal(); },'image/png');
 }
 $('#expSave').onclick=()=>{ if(expBlob) saveBlob(expBlob,expName); };
-const APP_VER='2.0.0';
+const APP_VER='2.0.1';
 const inFrame = (()=>{ try{ return window.self!==window.top; }catch{ return true; } })();
 const canFS = !inFrame && 'showSaveFilePicker' in window;
 let projHandle=null, projName='';
@@ -1929,7 +1929,7 @@ async function loadDocData(d){
   for(const s of d.layers){ const L=makeLayer(s.name); Object.assign(L,{ visible:s.visible!==false, opacity:s.opacity??1, blend:s.blend||'source-over', alphaLock:!!s.alphaLock, clip:!!s.clip });
     if(s.blob){ const b=await createImageBitmap(s.blob), c=mkCanvas(docW,docH); ctxOf(c).drawImage(b,0,0); L.data.set(readCanvas(c)); } if(s.img) blitInto(L,s.img.data,s.img.width,s.img.height,s.x|0,s.y|0,'copy'); L.blob=null; L.dirty=true; layers.push(L); thumbQ.add(L); }
   active=clamp(d.active|0,0,layers.length-1); layerCounter=d.counter||layers.length;
-  flushThumbs(); fitView(); renderLayers(); updSym(); navDirty(); scheduleSave();
+  markAll(); flushThumbs(); fitView(); renderLayers(); updSym(); navDirty(); scheduleSave();
 }
 async function loadAuto(){ try{ const d=await idbGet('doc'); if(!d||!d.layers||!d.layers.length) return false; await loadDocData(d); layers.forEach((L,i)=>{ L.blob=d.layers[i].blob; L.dirty=false; }); return true; }catch{ return false; } }
 document.addEventListener('visibilitychange',()=>{ if(document.hidden && saveT){ clearTimeout(saveT); saveNow(); } });

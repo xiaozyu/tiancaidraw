@@ -10,7 +10,7 @@
 
 ## 方法 A：PWABuilder（不用裝任何東西，建議）
 
-1. 先確認網站已經上線：`https://xiaozyu.github.io/tiancai-draw/`
+1. 先確認網站已經上線：`https://xiaozyu.github.io/tiancaidraw/`
 2. 打開 **https://www.pwabuilder.com** → 輸入上面的網址 → Start
 3. 分數頁面按 **Package For Stores → Android → Generate Package**
 4. 選項建議：
@@ -29,7 +29,7 @@
 TWA 會先確認「這個網站信任這個 APP」，確認方式是讀網域根目錄的 `/.well-known/assetlinks.json`。
 如果讀不到，APP 一樣能用，但上方會多一條 Chrome 網址列。
 
-因為天才小畫家放在 `xiaozyu.github.io/tiancai-draw/`（子目錄），檔案必須放在網域根目錄：
+因為天才小畫家放在 `xiaozyu.github.io/tiancaidraw/`（子目錄），檔案必須放在網域根目錄：
 
 1. 在 GitHub 建一個 repo，名稱**一定要是** `xiaozyu.github.io`（已經有的話就直接用那個）
 2. 把這個資料夾裡 `user-site/` 的內容放進去：
@@ -53,7 +53,7 @@ TWA 會先確認「這個網站信任這個 APP」，確認方式是讀網域根
 ```bash
 npm i -g @bubblewrap/cli
 cd android
-bubblewrap init --manifest https://xiaozyu.github.io/tiancai-draw/manifest.webmanifest
+bubblewrap init --manifest https://xiaozyu.github.io/tiancaidraw/manifest.webmanifest
 # 問答時可以參考 twa-manifest.json 範本（packageId、display: fullscreen 等）
 bubblewrap build
 # 產出 app-release-signed.apk 和 app-release-bundle.aab

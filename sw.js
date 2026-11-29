@@ -1,6 +1,6 @@
 // 天才小畫家 Service Worker
 // 每次發布新版：把 VERSION 改掉，使用者開啟時就會看到「有新版本」提示。
-const VERSION = 'tc-2.0.0';
+const VERSION = 'tc-2.0.1';
 const CORE = [
   './',
   './index.html',

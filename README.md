@@ -21,9 +21,9 @@
 
 ## 部署到 GitHub Pages
 
-1. 在 GitHub 新增 repository（例如 `tiancai-draw`），把這個資料夾的所有檔案推上去
+1. 在 GitHub 新增 repository（例如 `tiancaidraw`），把這個資料夾的所有檔案推上去
 2. 到 **Settings → Pages**，Source 選 `Deploy from a branch`，分支選 `main`，資料夾選 `/ (root)`
-3. 大約 1 分鐘後就能從 `https://<帳號>.github.io/tiancai-draw/` 開啟
+3. 大約 1 分鐘後就能從 `https://<帳號>.github.io/tiancaidraw/` 開啟
 4. 用 Chrome 開啟後，網址列右側會出現「安裝」圖示；iPad／iPhone 用 Safari 的「分享 → 加入主畫面」
 
 ```bash
@@ -31,7 +31,7 @@ git init
 git add .
 git commit -m "天才小畫家 v1.0.0"
 git branch -M main
-git remote add origin https://github.com/<帳號>/tiancai-draw.git
+git remote add origin https://github.com/<帳號>/tiancaidraw.git
 git push -u origin main
 ```
 
